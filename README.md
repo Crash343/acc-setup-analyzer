@@ -27,9 +27,15 @@
 - **Erkennt Sessions und Runden automatisch.** Eine Aufnahme mit z. B. 3× Quali + 3× Rennen wird sauber getrennt.
   Jede Runde bekommt einen Typ (Start, Outlap, gezeitet, Box/Stopp, Inlap). Nur saubere Runden fließen in die Werte ein.
 - **Rennen und Quali getrennt auswerten.** Jede Session ist als Rennen, Quali oder „nicht auswerten“ einstellbar.
+  Einzelne Runden oder ganze Stints lassen sich in der Rundenansicht streichen. Sie zählen dann in keiner Berechnung.
+- **Sprit am Session-Ende.** Zeigt, wie viel Liter übrig waren und für wie viele Runden bzw. Minuten das noch gereicht hätte.
+- **Verkehr von hinten.** Ton und Sprachansage, sobald ein schnelleres Auto auf 3 Sekunden herangefahren ist (einstellbar).
 - **Reifendruck pro Rad.** Die Draufsicht aufs Auto zeigt, welches Rad wie viele Clicks rauf oder runter braucht.
 - **Unter-/Übersteuern je Kurve.** Für jede Kurve getrennt nach Eingang, Mitte und Ausgang. Zeigt sich ein Muster über mehrere Kurven
   (z. B. nur in schnellen Kurven), gibt es das passende Setup-Paket dazu.
+- **ABS und TC je Kurve.** Wie lange ABS (Bremszone) und TC (Ausgang) je Runde regeln, wo ein Rad trotz ABS blockiert
+  und wo die Hinterräder durchdrehen. Betrifft es mehrere Kurven, gibt es das Setup-Paket dazu.
+- **Ton bei blockierenden oder durchdrehenden Rädern.** Live, mit eigenem Klang. Normales kurzes ABS-/TC-Regeln piept bewusst nicht.
 - **Live-Auswertung ohne MoTeC-File.** Schon während der Session, nach jeder Runde: ideal, um auf einer neuen Strecke mit dem
   Aggressive-Preset ein Setup zu erarbeiten.
 - **Vergleich mit einer Referenzrunde.** Deine Runde gegen die Hotlap z. B. eines Esport-Fahrers:
@@ -62,15 +68,25 @@ Stell im Setup unter **Electronics → Telemetry Laps** die Anzahl Runden ein, z
 
 1. **Aufnahme wählen:** Die neueste `.ld` aus dem MoTeC-Ordner ist schon vorausgewählt. Klick auf **Laden**.
 2. **Gefahrenes Setup wählen** (optional, aber empfohlen): die `.json` aus `Dokumente\Assetto Corsa Competizione\Setups\<Auto>\<Strecke>`.
-3. **Sessions prüfen:** Jede erkannte Session hat ein Auswahlfeld *Rennen / Quali / –*. Bei Bedarf ändern, dann **Neu auswerten**.
+3. **Sessions prüfen:** Jede erkannte Session hat ein Auswahlfeld *Rennen / Quali / nicht auswerten*. Bei Bedarf ändern, dann **Neu auswerten**.
 4. **Bedingungen prüfen:** Luft, Asphalt und Dauer je Rennen und Quali sowie die Anzahl schneller Quali-Runden.
    Mit Live-Mitschnitt sind die Felder ausgefüllt, sonst leer. Du kannst sie selbst eintragen, dann **Übernehmen**.
 5. **Reiter 🏁 Rennen / ⏱ Quali:** Hier stehen die Auto-Grafik, die Empfehlungen und die Setup-Änderungen. Jede Änderung lässt sich abwählen.
    Danach je Variante **… speichern**. Vorgeschlagen wird der Ordner deines Setups, so taucht die Datei in ACC direkt in der Setup-Liste auf.
 6. **Weitere Reiter:** **Übersicht** vergleicht Rennen und Quali. **Runden** listet jede Runde mit Typ, Zeit, Druck und Temperatur.
    *Ausführlichen Report im Browser öffnen* zeigt den HTML-Report, er liegt in `Dokumente\ACC-Analyse`.
+   - **Runden streichen:** Im Reiter **Runden** eine oder mehrere Runden markieren (Strg/Shift + Klick) und **✂ Runden streichen** klicken,
+     oder doppelklicken. Gestrichene Runden zählen weder beim Druck-Ø noch bei Temperaturen, Balance oder Bestzeit.
+     Ein gestrichener Stint wird dabei nicht geteilt, die Runde danach zählt also weiter mit.
+     **✂ ganzen Stint streichen** nimmt alle Runden von der letzten Start-, Out- oder Boxenrunde bis vor die nächste.
+     Das Tool merkt sich die Auswahl je Aufnahme in `Dokumente\ACC-Analyse\gestrichene_runden.json`.
+   - **Sprit am Session-Ende** steht in den Reitern 🏁 Rennen / ⏱ Quali und im Report. Der MoTeC-Export hat keinen Sprit-Kanal.
+     Es werden nur gemessene Werte gezeigt: Start- und Restmenge gibt es nur, wenn der Analyzer beim Fahren offen war.
+     Ohne Messung steht dort „keine Messung“ – geschätzt oder aus dem Setup übernommen wird nichts.
+     Dazu eine Vergleichszeile: wie viele Liter für genau diese Runden + 1 Runde Reserve gereicht hätten (weniger/mehr tanken).
 7. **Reiter 🔴 Live:** die Auswertung der Session, die du gerade fährst (siehe unten). Dafür braucht es keine Aufnahme.
 8. **Reiter ⚖ Vergleich:** deine Runde gegen eine Referenzrunde (siehe unten).
+9. **Reiter ⛽ Rennrechner:** Renndauer in Minuten eintragen, das Tool rechnet die Liter Sprit aus (siehe unten).
 
 **Drag & Drop:** Du kannst eine `.ld` (und optional die Setup-`.json`) auf `ACC-Analyzer.exe` ziehen. Das Fenster öffnet sich dann mit diesen Dateien.
 
@@ -105,9 +121,47 @@ Runde wertet der Reiter **🔴 Live** nach jeder Runde automatisch aus: Druck pr
   Oben im Live-Reiter stehen Zähler wie bei ACC Race Engineer: langsam/schnell (Grenze 100 km/h) × Bremsen/Rollen/Gas.
   Dort lassen sich auch die Schwellen in Grad Schräglauf (vorne − hinten) einstellen, die Töne testen und abschalten.
   Die Einstellungen werden in `Dokumente\ACC-Analyse\einstellungen.json` gespeichert.
+- **Verkehr von hinten:** Kommt ein schnelleres Auto auf 3 Sekunden heran, piept es dreimal steigend und eine Stimme sagt
+  „Achtung, schnelleres Auto hinter dir“. Der Abstand, Ton und Sprachansage sind oben im Live-Reiter einstellbar.
+  Gemeldet wird erst, wenn das Auto vorher weiter weg war und aufholt.
+  Im **Rennen** bleibt es in den ersten Runden still (Standard 3, einstellbar unter *Rennstart: erste … Runden keine
+  Meldung*, 0 = immer melden). Im Startgetümmel überholen sich alle ständig. Wer am Ende dieser Runden schon dicht
+  hinter dir ist, wird erst gemeldet, wenn er einmal zurückgefallen ist und wieder herankommt.
+  Training und Quali sind davon nicht betroffen.
+  So funktioniert es: ACC liefert nur die Koordinaten der anderen Autos. Das Tool merkt sich aus deiner eigenen Fahrt, wann du wo warst.
+  Der Abstand ist die Zeit, seit du an der Stelle warst, an der der Gegner jetzt ist. Deshalb braucht es zuerst **eine volle Runde**,
+  um die Strecke zu lernen.
+- **Räder blockieren / drehen durch:** eigener Ton, nur bei echten Ausreißern.
+    - *Blockieren* (zwei tiefe Brummtöne): ein Rad dreht beim Bremsen mehr als 25 % langsamer als das Auto fährt, trotz ABS.
+      Drehen alle vier Räder zu langsam, rutscht das Auto seitlich – das zählt nicht.
+    - *Wheelspin* (drei schnelle hohe Töne): ein Hinterrad dreht beim Gasgeben mehr als 20 % schneller.
+    - *TC länger als … s* (ein langer Ton, Standard 1 s): die Traktionskontrolle regelt ohne Pause. *ABS länger als … s* ist
+      standardmäßig aus, weil das ABS bei GT3 in vielen Bremszonen lange regelt.
+    - Den Radumfang lernt das Tool in den ersten Sekunden auf einer Geraden. Alles ist einzeln abschaltbar und testbar.
 - Ausgewertet wird als *Rennen* (Stint-Logik) oder in einer Quali-Session als *Quali*. Oben im Reiter lässt sich das umstellen.
 - Live liefert ACC zusätzlich den **Schräglaufwinkel jedes Rads**. Damit ist die Unter-/Übersteuern-Erkennung genauer als aus dem MoTeC-File.
 - Die Daten bleiben nur im Speicher. Eine neue Session (oder ein Neustart) beginnt von vorn. Der Report landet als `Live_<Strecke>_<Auto>_<Zeit>_report.html` in `Dokumente\ACC-Analyse`.
+
+## Rennrechner (Sprit)
+
+Im Reiter **⛽ Rennrechner** die Renndauer in Minuten eintragen. Das Tool rechnet die Liter Sprit aus, die du tanken musst.
+
+- **Rundenzeit** und **Verbrauch** werden automatisch eingetragen: aus der Live-Auswertung, sonst aus der geladenen Aufnahme.
+  Ohne gemessenen Verbrauch nimmt das Tool die Schätzung von ACC aus dem gewählten Setup. Beide Werte lassen sich überschreiben.
+  *Werte aus Aufnahme/Live übernehmen* setzt sie wieder zurück.
+- **Rechnung:** Runden = volle Runden in der Renndauer + 1. Die Runde, in der die Zeit abläuft, wird zu Ende gefahren.
+  Dazu kommen die Formationsrunde (abwählbar) und die Reserve (Standard 1 Runde). Die Summe wird mit dem Verbrauch multipliziert
+  und auf ganze Liter aufgerundet.
+- **Sprit-Datenbank (rechts):** *Wagen* und *Strecke* wählen, das Tool übernimmt Verbrauch und Ø Rundenzeit aus deinen
+  bisherigen Fahrten (Median aller Messungen). Dann nur noch die Renndauer eintragen.
+  - Gemessen wird **während der Fahrt**, solange unten *Live-Mitschnitt* an ist. Eine Auswertung ist dafür nicht nötig.
+    Das Tool liest den Sprit beim Überfahren der Ziellinie. Ab 2 sauberen Runden steht die Session in der Datenbank
+    und wird nach jeder weiteren Runde aktualisiert (eine Messung je Session). Unten in der Statuszeile steht
+    *Sprit: n Runden gemessen*.
+  - Runden mit Box/Boxengasse, Nachtanken oder Pause zählen nicht. Die erste Runde bis zur Ziellinie zählt auch nicht.
+    Es gibt nur echte Messwerte, keine Schätzungen.
+  - Ausreißer (z. B. eine Session mit Safety Car) in der Liste markieren und *Messung löschen*.
+  - Datei: `Dokumente\ACC-Analyse\sprit_datenbank.json`.
 
 ## Vergleich mit einer Referenzrunde
 
@@ -147,6 +201,15 @@ Viele stehen unter Nutzungsbedingungen. Das Tool lädt nichts selbst herunter.
 - **Format:** Die Datei hat exakt das ACC-Format des Originals (Tabs, Zeilenenden, Zahlenformat). Ein Vergleich zeigt nur die geänderten Zeilen.
 - **Setup für andere Temperaturen:** Lädst du z. B. `30C_38C_…` und fährst bei 20 °C, weist der Report darauf hin. Die Druck-Empfehlung beruht auf den
   gemessenen Drücken und gleicht das aus. Die neue Datei bekommt die echten Temperaturen im Namen.
+- **Telemetrie 99 in allen Setups:** ACC schreibt nur dann ein MoTeC-File, wenn im Setup unter Elektronik die
+  *Telemetrie-Runden* über 0 stehen. Ist unten im Fenster **„Telemetrie 99 in allen Setups (beim Start)“** an, setzt das Tool
+  bei jedem Start in allen Setups unter `Dokumente\Assetto Corsa Competizione\Setups` den Wert auf 99. Beim Einschalten passiert
+  das sofort einmal.
+    - Geändert wird nur diese eine Zahl. Format, alle anderen Werte und das Änderungsdatum der Datei bleiben gleich.
+    - Die fest eingebauten ACC-Presets (Aggressive/Safe) sind keine Dateien und lassen sich nicht ändern. Sobald du ein
+      Preset in ACC unter eigenem Namen speicherst, wird es beim nächsten Start mit erfasst.
+    - Läuft ACC schon, übernimmt es den neuen Wert erst, wenn du das Setup neu lädst.
+    - Die Einstellung steht in `Dokumente\ACC-Analyse\einstellungen.json`, neben der Sprit-Datenbank.
 
 ## Der Report
 
@@ -194,12 +257,27 @@ Viele stehen unter Nutzungsbedingungen. Das Tool lädt nichts selbst herunter.
 - **Setup-Vorschlag** nur bei einem Muster:
     - Untersteuern oder Übersteuern in mindestens der Hälfte der schnellen Kurven (≥ 170 km/h) führt zum Aero-Paket (Heckflügel/Fahrhöhe).
     - Dieselbe Phase in mindestens 40 % der langsamen und mittleren Kurven führt zum mechanischen Paket (Bremsbalance, Stabi, Federn, Preload).
+- **Spalte ABS / TC:** Sekunden je Runde, in denen das ABS in der Bremszone bzw. die TC am Ausgang regelt.
+    - *stark* = ABS in mehr als 70 % der Bremszone bzw. TC in mehr als 50 % des Ausgangs.
+    - *blockiert v./h.* = Rad der Achse mehr als 25 % langsamer als das Auto in mehr als 5 % der Bremszone (nur eine Achse).
+    - *Wheelspin* = Hinterrad mehr als 20 % schneller in mehr als 5 % des Ausgangs.
+    - Setup-Paket ab 3 Kurven mit Blockieren vorne / ABS stark (Bremsbalance), 2 Kurven Blockieren hinten,
+      3 Kurven TC stark / Wheelspin (Traktion).
 </details>
 
 ## Grenzen
 
 - **Nur GT3:** Zielwerte (Heißdruck 26,8 psi, Reifen- und Bremsentemperaturfenster) und Click-Richtungen sind auf ACC-GT3 abgestimmt.
   Mit GT4, GT2, Cup- oder Challenge-Autos sind die Empfehlungen nicht verlässlich.
+- **ABS / TC / Radschlupf – was belegt ist und was nicht:**
+    - *Belegt:* Rennreifen haben die meiste Brems- bzw. Antriebskraft bei ca. 5–15 % Schlupf, danach fällt der Grip ab
+      ([theRACINGLINE](https://theracingline.net/2018/race-car-tech/race-tech-explained/tyres-longitudinal-forces/),
+      [Wikipedia: Slip ratio](https://en.wikipedia.org/wiki/Slip_ratio)). Die Grenzen *Blockieren* (25 %) und *Wheelspin* (20 %)
+      liegen deshalb bewusst klar darüber: Dort rutscht der Reifen wirklich, normales Regeln am Limit zählt nicht.
+    - *Belegt (qualitativ):* Viel ABS verlängert in ACC den Bremsweg, eine zu hohe TC macht den Ausgang langsamer.
+    - *Annahmen ohne Quelle:* „stark“ (ABS > 70 % der Bremszone, TC > 50 % des Ausgangs), die Ton-Grenzen TC 1 s / ABS 1,5 s
+      und „Setup-Paket ab 3 Kurven“. Für ACC oder echte GT3 gibt es keine veröffentlichten Werte, wie viel Regeln normal ist.
+      „ABS 1.2 s“ ohne „stark“ ist kein Fehler, sondern zeigt nur, wo die Systeme arbeiten.
 - **Schwellwerte sind Annahmen.** Druckfenster, Temperaturen und Balance-Schwellen sind an echten Sessions plausibilisiert,
   aber nicht gegen ein „perfektes“ Setup kalibriert. Teste pro Fahrt nur 1–2 Änderungen.
 - **Reifentemperatur:** Der MoTeC-Export hat nur einen Wert pro Rad, keine Innen/Mitte/Außen-Werte. Deshalb gibt es keine Sturz-Empfehlung aus Temperaturen.
@@ -230,6 +308,11 @@ python tools/make_icon.py         # Programm-Icon neu zeichnen
     - `livelog.py`: Live-Mitschnitt (Thread, liest ACC mit 25 Hz).
     - `compare.py`: Vergleich mit einer Referenzrunde.
     - `livebalance.py`: Unter-/Übersteuern in Echtzeit mit Warnton.
+    - `livetraffic.py`: Verkehr von hinten: Zeitabstand aus den Koordinaten, Meldung beim Herankommen.
+    - `livegrip.py`: Ton bei blockierenden / durchdrehenden Rädern und TC/ABS im Dauereinsatz.
+    - `fueldb.py`: Sprit-Datenbank: Verbrauch und Rundenzeit je Wagen + Strecke, live Runde für Runde gemessen (`LiveFuel`).
+    - `telemetry99.py`: Telemetrie-Runden in allen ACC-Setups auf 99 setzen.
+    - `config.py`: gemeinsame Einstellungsdatei (`einstellungen.json`).
     - `livesession.py`: Puffer der laufenden Session und Umbau ins Analyse-Format (Live-Auswertung).
     - `shm.py`: ACC Shared Memory (nur lesen).
     - `report.py`: Markdown/HTML und Diagramme.

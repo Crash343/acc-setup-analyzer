@@ -84,6 +84,7 @@ def lap_table(df: pd.DataFrame, meta: dict | None = None) -> pd.DataFrame:
         laps["kind"] = np.where(laps.valid, "gezeitet", "unvollständig")
     laps["clean"] = laps.valid
     laps["used"] = True
+    laps["excl"] = False      # vom Benutzer gestrichen (Rundenansicht) -> zählt in keiner Berechnung
     return laps
 
 
@@ -128,7 +129,7 @@ def session_table(df: pd.DataFrame, laps: pd.DataFrame, meta: dict | None) -> li
     out = []
     for s in ss:
         L = laps[laps.session == s["id"]]
-        c = L[L.clean]
+        c = L[L.clean & ~L.excl] if "excl" in L else L[L.clean]
         stints = get_stints(L, col="clean")
         # Rennen/Longrun: 1. Runde jedes Stints (Reifen noch kalt) weglassen; Quali: Outlap hat die Reifen schon angewärmt
         skip_first = s["type"] == "Rennen" or len(c) >= MIN_RACE_STINT
@@ -158,7 +159,8 @@ MIN_RACE_STINT = 6   # ab so vielen gültigen Runden am Stück gilt ein Stint al
 
 def get_stints(laps: pd.DataFrame, col: str = "valid") -> list[list[int]]:
     """Aufeinanderfolgende gültige Runden derselben Session; jede ungültige Runde (Boxenstopp, Abflug, Neustart)
-    und jeder Session-Wechsel trennt Stints."""
+    und jeder Session-Wechsel trennt Stints. Vom Benutzer gestrichene Runden (excl) fehlen im Stint, trennen ihn aber
+    nicht – sonst würde die Runde danach als „1. Runde mit kalten Reifen“ zusätzlich wegfallen."""
     stints, cur, last_s = [], [], None
     for r in laps.sort_values("lap").itertuples():
         s = getattr(r, "session", 0)
@@ -166,6 +168,8 @@ def get_stints(laps: pd.DataFrame, col: str = "valid") -> list[list[int]]:
             stints.append(cur)
             cur = []
         last_s = s
+        if getattr(r, "excl", False) and getattr(r, "clean", True):
+            continue
         if getattr(r, col):
             cur.append(int(r.lap))
         elif cur:
@@ -380,10 +384,15 @@ def analyze_brakes(df, laps, tg, clicks) -> list:
     if df["sr_fl"].notna().any():
         brk = (df.brake > 0.25) & (df.speed > 80) & df.lap.isin(valid.lap)
         if brk.sum() > 100:
-            front = ((df.sr_fl < -0.15) | (df.sr_fr < -0.15))[brk].mean()
-            rear = ((df.sr_rl < -0.15) | (df.sr_rr < -0.15))[brk].mean()
-            d = f"Anteil Bremszeit mit Radschlupf < −15 %: vorne {front * 100:.1f} %, hinten {rear * 100:.1f} %."
-            if front > 0.06 and front > 2 * rear:
+            # Gleiche Grenze wie je Kurve: Rennreifen haften am besten bei ca. 5–15 % Schlupf (ABS regelt dort) –
+            # erst deutlich darüber rutscht das Rad. Nur eine Achse zu langsam = blockiert, alle vier = Auto rutscht quer.
+            f = df[["sr_fl", "sr_fr"]].min(axis=1)
+            r = df[["sr_rl", "sr_rr"]].min(axis=1)
+            front = ((f < LOCK_SR) & (r > LOCK_SR / 2))[brk].mean()
+            rear = ((r < LOCK_SR) & (f > LOCK_SR / 2))[brk].mean()
+            d = (f"Anteil Bremszeit mit blockiertem Rad (Schlupf < {LOCK_SR * 100:.0f} %): vorne {front * 100:.1f} %, "
+                 f"hinten {rear * 100:.1f} %.")
+            if front > LOCK_SHARE and front > 2 * rear:
                 out.append(Finding("Bremse", "action", "Vorderachse blockiert/ABS-Eingriffe vorne", d,
                                    K.describe("fxFrontLock") + K.SYMPTOM_CHECKS["frontLock"]
                                    + ["Fahrer: Bremsdruck-Spitze reduzieren, dann halten."], "mittel", fix="fxFrontLock"))
@@ -402,10 +411,12 @@ def analyze_traction(df, laps) -> list:
     m = (df.gas > 0.6) & (df.speed < 170) & (df.speed > 40) & df.lap.isin(valid.lap)
     if m.sum() < 100:
         return []
-    spin = ((df.sr_rl > 0.12) | (df.sr_rr > 0.12))[m].mean()
+    # Rennreifen haben bei ca. 5–15 % Schlupf die meiste Traktion (TC regelt dort) – Wheelspin erst deutlich darüber.
+    spin = ((df.sr_rl > SPIN_SR) | (df.sr_rr > SPIN_SR))[m].mean()
     tc_act = (df.tcs[m] > 0.01).mean()
-    d = f"Heck-Wheelspin (>12 % Schlupf) in {spin * 100:.1f} % der Vollgaszeit unter 170 km/h; TC greift in {tc_act * 100:.0f} %."
-    if spin > 0.08:
+    d = (f"Heck-Wheelspin (> {SPIN_SR * 100:.0f} % Schlupf) in {spin * 100:.1f} % der Vollgaszeit unter 170 km/h; "
+         f"TC greift in {tc_act * 100:.0f} %.")
+    if spin > SPIN_SHARE:
         return [Finding("Traktion", "action", "Zu viel Wheelspin beim Beschleunigen", d,
                         K.describe("fxTraction") + K.SYMPTOM_CHECKS["exitSpin"], "mittel", fix="fxTraction")]
     if tc_act > 0.5 and spin < 0.03:
@@ -514,6 +525,17 @@ SA_US, SA_OS = 1.0, -0.5   # Grad Schräglauf vorne−hinten: darüber Untersteu
 KR_LIMITS = {"entry": (0.95, 1.9), "mid": (0.85, 1.4), "exit": (0.85, 1.45)}
 PHASE_DE = {"entry": "Eingang", "mid": "Mitte", "exit": "Ausgang"}
 SPEED_CLASS = ((120, "langsam"), (170, "mittel"), (999, "schnell"))   # nach Minimalgeschwindigkeit km/h
+# ABS / TC / Radschlupf je Kurve
+# Belegt: Rennreifen haben die meiste Längskraft bei ca. 5–15 % Schlupf, danach fällt der Grip ab (Reifenphysik,
+# z. B. theracingline.net „Tyres – Longitudinal Forces“). Die beiden Grenzen liegen bewusst klar darüber.
+LOCK_SR = -0.25        # Radschlupf beim Bremsen: darunter blockiert das Rad (ABS regelt um ca. −0,10 … −0,15)
+SPIN_SR = 0.20         # Radschlupf hinten beim Gas: darüber dreht das Rad durch
+# Annahmen ohne Quelle (Startwerte, an Daten schneller Fahrer nachjustieren):
+GRIP_PAD = 10          # Stücke vor der Bremszone / nach dem Kurvenende, die noch zur Kurve zählen
+ABS_SHOW_S, TC_SHOW_S = 0.3, 0.3          # ab so vielen Sekunden je Runde in der Tabelle zeigen
+ABS_HEAVY, TC_HEAVY = 0.7, 0.5            # Anteil der Brems- bzw. Gasphase: darüber "stark"
+LOCK_SHARE, SPIN_SHARE = 0.05, 0.05       # Anteil der Brems- bzw. Gasphase mit Blockieren / Wheelspin
+LOCK_MIN_BRAKE_S = 0.3                    # kürzere Bremszonen (Antippen in schnellen Kurven) nicht auf Blockieren prüfen
 
 
 def _speed_class(vmin: float) -> str:
@@ -603,7 +625,112 @@ def corner_balance(dl: pd.DataFrame, d0: pd.DataFrame, s0: float, have_sa: bool)
             ph[key] = dict(verdict=verdict, score=max(us, os_), kr=kr, counter=counter, sa=dsa, n=int(len(s)))
         if ph:
             out.append(dict(no=no, pos0=a0 / NB, pos1=e / NB, apex=apex / NB, vmin=vmin, cls=_speed_class(vmin),
-                            phases=ph))
+                            phases=ph, grip=corner_grip(dl, a0, apex, e)))
+    return out
+
+
+def corner_grip(dl: pd.DataFrame, a0: int, apex: int, e: int) -> dict | None:
+    """ABS, TC, Blockieren und Wheelspin in einer Kurve (alle gültigen Runden zusammen).
+
+    Bremszone = von kurz vor der Bremszone bis zum Scheitel mit Bremse > 10 %, Ausgang = vom Scheitel bis kurz nach dem
+    Kurvenende mit Gas > 30 %. *_s = Sekunden je Runde, *_share = Anteil der Brems- bzw. Gasphase.
+    """
+    if dl.empty or "abs" not in dl or "tcs" not in dl:
+        return None
+    NB = CORNER_BINS
+    nl = max(1, dl.lap.nunique())
+    dt = float(dl.t.diff().median()) if "t" in dl else 0.0
+    if not dt or dt != dt or dt <= 0:
+        return None
+    pos = dl.pos
+    brk = dl[(pos >= (a0 - GRIP_PAD) / NB) & (pos <= apex / NB) & (dl.brake > 0.1) & (dl.speed > 50)]
+    ext = dl[(pos >= apex / NB) & (pos <= (e + GRIP_PAD) / NB) & (dl.gas > 0.3) & (dl.speed > 40)]
+    out = dict(abs_s=None, abs_share=None, lock_f=None, lock_r=None, tc_s=None, tc_share=None, spin=None)
+    if len(brk) >= 10:
+        a = brk["abs"] > 0.5
+        out.update(abs_s=float(a.sum() * dt / nl), abs_share=float(a.mean()))
+        if (all(f"sr_{w}" in brk for w in WHEELS) and brk.sr_fl.notna().mean() > 0.5
+                and len(brk) * dt / nl >= LOCK_MIN_BRAKE_S):
+            # Blockieren = eine Achse dreht deutlich langsamer als die andere. Drehen alle vier Räder zu langsam,
+            # rutscht das Auto seitlich (Fahrtrichtung ≠ Radrichtung) – das ist kein Blockieren.
+            f, r = brk[["sr_fl", "sr_fr"]].min(axis=1), brk[["sr_rl", "sr_rr"]].min(axis=1)
+            out["lock_f"] = float(((f < LOCK_SR) & (r > LOCK_SR / 2)).mean())
+            out["lock_r"] = float(((r < LOCK_SR) & (f > LOCK_SR / 2)).mean())
+    if len(ext) >= 10:
+        tc = ext.tcs > 0.5
+        out.update(tc_s=float(tc.sum() * dt / nl), tc_share=float(tc.mean()))
+        if "sr_rl" in ext and ext.sr_rl.notna().mean() > 0.5:
+            out["spin"] = float((ext[["sr_rl", "sr_rr"]].max(axis=1) > SPIN_SR).mean())
+    return out
+
+
+def grip_text(g: dict | None) -> tuple[str, bool]:
+    """Kurztext für die Kurven-Tabelle und ob die Kurve auffällig ist: ('ABS 0.8 s stark · blockiert v.', True)."""
+    if not g:
+        return "–", False
+    parts, bad = [], False
+    if g.get("abs_s") is not None and g["abs_s"] >= ABS_SHOW_S:
+        heavy = g["abs_share"] > ABS_HEAVY
+        parts.append(f"ABS {g['abs_s']:.1f} s" + (" stark" if heavy else ""))
+        bad |= heavy
+    lk = [n for n, k in (("v.", "lock_f"), ("h.", "lock_r")) if (g.get(k) or 0) > LOCK_SHARE]
+    if lk:
+        parts.append("blockiert " + "/".join(lk))
+        bad = True
+    if g.get("tc_s") is not None and g["tc_s"] >= TC_SHOW_S:
+        heavy = g["tc_share"] > TC_HEAVY
+        parts.append(f"TC {g['tc_s']:.1f} s" + (" stark" if heavy else ""))
+        bad |= heavy
+    if (g.get("spin") or 0) > SPIN_SHARE:
+        parts.append("Wheelspin")
+        bad = True
+    return (" · ".join(parts) if parts else "unauffällig"), bad
+
+
+def _grip_findings(corners: list[dict], have: set) -> list:
+    """Wo arbeiten ABS und TC stark, wo blockieren/drehen die Räder – mit Setup-Paket, wenn es mehrere Kurven betrifft."""
+    gs = [(c, c.get("grip")) for c in corners if c.get("grip")]
+    if not gs:
+        return []
+    abs_hi = [c for c, g in gs if (g.get("abs_share") or 0) > ABS_HEAVY and (g.get("abs_s") or 0) >= ABS_SHOW_S]
+    lock_f = [c for c, g in gs if (g.get("lock_f") or 0) > LOCK_SHARE]
+    lock_r = [c for c, g in gs if (g.get("lock_r") or 0) > LOCK_SHARE]
+    tc_hi = [c for c, g in gs if (g.get("tc_share") or 0) > TC_HEAVY and (g.get("tc_s") or 0) >= TC_SHOW_S]
+    spin = [c for c, g in gs if (g.get("spin") or 0) > SPIN_SHARE]
+    names = lambda cs: ", ".join(corner_text(c) for c in cs)
+    if not (abs_hi or lock_f or lock_r or tc_hi or spin):
+        return [Finding("Traktion", "ok", "ABS/TC je Kurve unauffällig",
+                        "In keiner Kurve regelt ABS oder TC dauerhaft, kein Blockieren oder Wheelspin.")]
+    out = []
+    det = []
+    if abs_hi:
+        det.append(f"ABS regelt fast die ganze Bremszone: {names(abs_hi)}")
+    if lock_f or lock_r:
+        det.append("Rad blockiert trotz ABS: " + names([c for c, _ in gs if c in lock_f or c in lock_r]))
+    if tc_hi:
+        det.append(f"TC regelt fast den ganzen Ausgang: {names(tc_hi)}")
+    if spin:
+        det.append(f"Wheelspin hinten: {names(spin)}")
+    out.append(Finding("Traktion", "info", "ABS/TC je Kurve: " + ", ".join(
+        f"{n}× {w}" for n, w in ((len(abs_hi), "ABS stark"), (len(lock_f) + len(lock_r), "blockiert"),
+                                 (len(tc_hi), "TC stark"), (len(spin), "Wheelspin")) if n),
+        "; ".join(det) + ". Einzelne Kurven sind meist Fahrstil (Bremsdruck zu hoch, zu früh/zu viel Gas) – "
+        "Setup erst ändern, wenn es mehrere Kurven betrifft."))
+    if len(lock_f) + len([c for c in abs_hi if c not in lock_r]) >= 3 and "fxFrontLock" not in have:
+        out.append(Finding("Bremse", "action", "Vorderräder blockieren / ABS am Anschlag in mehreren Kurven",
+                           f"Blockieren vorne: {names(lock_f) or '–'}; ABS stark: {names(abs_hi) or '–'}.",
+                           K.describe("fxFrontLock") + K.SYMPTOM_CHECKS["frontLock"]
+                           + ["Fahrer: Bremsdruck-Spitze reduzieren, dann halten."], "mittel", fix="fxFrontLock"))
+        have.add("fxFrontLock")
+    if len(lock_r) >= 2 and "fxRearLock" not in have:
+        out.append(Finding("Bremse", "action", "Hinterräder blockieren in mehreren Kurven", f"{names(lock_r)}.",
+                           K.describe("fxRearLock"), "mittel", fix="fxRearLock"))
+        have.add("fxRearLock")
+    if len([c for c, _ in gs if c in tc_hi or c in spin]) >= 3 and "fxTraction" not in have:
+        out.append(Finding("Traktion", "action", "TC am Anschlag / Wheelspin in mehreren Kurvenausgängen",
+                           f"TC stark: {names(tc_hi) or '–'}; Wheelspin: {names(spin) or '–'}.",
+                           K.describe("fxTraction") + K.SYMPTOM_CHECKS["exitSpin"], "mittel", fix="fxTraction"))
+        have.add("fxTraction")
     return out
 
 
@@ -799,17 +926,20 @@ def _fuel_laps(laps: pd.DataFrame) -> float | None:
     return float(per.max()) if len(per) else None
 
 
-def analyze_groups(df: pd.DataFrame, meta: dict | None = None, groups: dict | None = None) -> dict[str, Result]:
-    """Eine Auswertung je Gruppe, z. B. {"race": [1, 3, 5], "quali": [0, 2, 4]} (Standard: default_groups)."""
+def analyze_groups(df: pd.DataFrame, meta: dict | None = None, groups: dict | None = None,
+                   excluded=None) -> dict[str, Result]:
+    """Eine Auswertung je Gruppe, z. B. {"race": [1, 3, 5], "quali": [0, 2, 4]} (Standard: default_groups).
+    excluded: Runden-IDs (Spalte lap), die der Benutzer gestrichen hat."""
     groups = groups if groups else default_groups(meta)
-    return {m: analyze(df, meta, ids, "quali" if m == "quali" else "race")
+    return {m: analyze(df, meta, ids, "quali" if m == "quali" else "race", excluded)
             for m, ids in groups.items() if ids is None or ids}
 
 
 # ----------------------------------------------------------------------------- Einstieg
-def analyze(df: pd.DataFrame, meta: dict | None = None, sessions="auto", mode: str = "race") -> Result:
+def analyze(df: pd.DataFrame, meta: dict | None = None, sessions="auto", mode: str = "race", excluded=None) -> Result:
     """sessions: "auto" (Rennen/Longruns, sonst alle), None (alle) oder Liste von Session-IDs.
-    mode: "race" (Stint-Logik, 1. Runde je Stint nicht im Druck-Ø) oder "quali" (alle gezeiteten Runden)."""
+    mode: "race" (Stint-Logik, 1. Runde je Stint nicht im Druck-Ø) oder "quali" (alle gezeiteten Runden).
+    excluded: gestrichene Runden (Spalte lap) – zählen in keiner Berechnung (Druck, Temperaturen, Balance, Bestzeit …)."""
     meta = meta or {}
     tg = TARGET
     df = prepare(df)
@@ -819,6 +949,9 @@ def analyze(df: pd.DataFrame, meta: dict | None = None, sessions="auto", mode: s
     if sessions is not None:
         laps["used"] = laps.session.isin(list(sessions))
         laps["valid"] = laps.clean & laps.used
+    if excluded:
+        laps["excl"] = laps.lap.isin([int(x) for x in excluded])
+        laps["valid"] = laps.valid & ~laps.excl
     clicks: dict = {}
     tyre_stats: dict = {}
     findings = []
@@ -826,6 +959,7 @@ def analyze(df: pd.DataFrame, meta: dict | None = None, sessions="auto", mode: s
     findings += analyze_brakes(df, laps, tg, clicks)
     findings += analyze_balance(df, laps, tg, tyre_stats)
     findings += analyze_traction(df, laps)
+    findings += _grip_findings(tyre_stats.get("corners") or [], {f.fix for f in findings if f.fix})
     findings += analyze_bumpstops(df, laps)
     findings += analyze_fuel(laps)
     drv, segs = analyze_driver(df, laps)
@@ -838,6 +972,7 @@ def analyze(df: pd.DataFrame, meta: dict | None = None, sessions="auto", mode: s
                  selected=sorted(int(x) for x in laps[laps.used].session.unique()), mode=mode,
                  fuel_laps=_fuel_laps(laps),
                  samples=len(df), laps_total=len(laps), laps_valid=int(laps.valid.sum()),
+                 laps_excluded=int((laps.excl & laps.used).sum()),
                  lap_ref=float(laps[laps.valid].lap_s.median()) if laps.valid.any() else None,
                  **tyre_stats)
     if len(laps[laps.valid]) == 1:

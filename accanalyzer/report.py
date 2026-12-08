@@ -78,9 +78,9 @@ def session_temp(s: dict) -> str:
     return "–"   # ohne Live-Mitschnitt keine Temperaturen (keine Schätzung)
 
 
-def to_markdown(results, meta: dict, setup_logs=None, conds: dict | None = None) -> str:
+def to_markdown(results, meta: dict, setup_logs=None, conds: dict | None = None, fuel: dict | None = None) -> str:
     """results: Result oder {mode: Result}; setup_logs: list[str] (eine Auswertung) oder {mode: list[str]};
-    conds: {mode: Bedingungen} (Luft, Asphalt, Dauer)."""
+    conds: {mode: Bedingungen} (Luft, Asphalt, Dauer); fuel: {mode: Textzeilen Restsprit}."""
     results = _as_dict(results)
     if setup_logs is not None and not isinstance(setup_logs, dict):
         setup_logs = {next(iter(results)): setup_logs}
@@ -109,7 +109,7 @@ def to_markdown(results, meta: dict, setup_logs=None, conds: dict | None = None)
         L.append("## Rennen und Quali im Vergleich")
         L += _compare_table(results)
     for mode, res in results.items():
-        L += _mode_section(mode, res, setup_logs.get(mode), multi=len(results) > 1)
+        L += _mode_section(mode, res, setup_logs.get(mode), multi=len(results) > 1, fuel=(fuel or {}).get(mode))
 
     stints = [s for r in results.values() for s in r.stats.get("stints") or []]
     if stints:
@@ -130,7 +130,7 @@ def to_markdown(results, meta: dict, setup_logs=None, conds: dict | None = None)
     return "\n".join(L)
 
 
-def _mode_section(mode: str, res: Result, setup_log, multi: bool) -> list[str]:
+def _mode_section(mode: str, res: Result, setup_log, multi: bool, fuel: list | None = None) -> list[str]:
     st = res.stats
     sess = {s["id"]: s for s in st.get("sessions") or []}
     h = "##"
@@ -142,6 +142,12 @@ def _mode_section(mode: str, res: Result, setup_log, multi: bool) -> list[str]:
             L.append("_Quali: alle gezeiteten Runden zählen (die Outlap wärmt die Reifen an). Wenige Runden → Werte mit Vorsicht._\n")
     L += _pressure_grid(st.get("pressure"), h)
     L += _temps_block(st.get("temps"), h)
+    if st.get("laps_excluded"):
+        L.append(f"_{st['laps_excluded']} Runde(n) von Hand gestrichen – zählen in keiner Berechnung._\n")
+    if fuel:
+        L.append(f"{h} Sprit am Session-Ende")
+        L += [f"- {x}" for x in fuel]
+        L.append("")
     L += corner_table(st.get("corners"), h)
 
     todo = [f for f in res.findings if f.level == "action"]
@@ -169,20 +175,25 @@ def corner_table(corners: list | None, h: str = "##") -> list[str]:
     """Unter-/Übersteuern je Kurve und Phase (Median über die gültigen Runden)."""
     if not corners:
         return []
-    from .analysis import PHASE_DE, verdict_text
+    from .analysis import PHASE_DE, grip_text, verdict_text
+
+    def grip_cell(g):
+        t, bad = grip_text(g)
+        return f"**🟠 {t}**" if bad else t
 
     def cell(p):
         t = verdict_text(p)
         return t if t in ("–", "neutral") else f"**{'🔵' if p['verdict'] == 'us' else '🔴'} {t}**"
     L = [f"{h} Balance je Kurve",
-         "| Kurve | Position | langsamste Stelle | " + " | ".join(PHASE_DE.values()) + " |",
-         "|---|---|---|---|---|---|"]
+         "| Kurve | Position | langsamste Stelle | " + " | ".join(PHASE_DE.values()) + " | ABS / TC je Runde |",
+         "|---|---|---|---|---|---|---|"]
     for c in corners:
         L.append(f"| K{c['no']} | {c['apex'] * 100:.0f} % der Runde | {c['vmin']:.0f} km/h ({c['cls']}) | "
-                 + " | ".join(cell(c["phases"].get(k)) for k in PHASE_DE) + " |")
+                 + " | ".join(cell(c["phases"].get(k)) for k in PHASE_DE) + " | " + grip_cell(c.get("grip")) + " |")
     L.append("\n_🔵 Untersteuern (Auto schiebt über die Vorderräder), 🔴 Übersteuern (Heck kommt). Kurven K1, K2 … ab Start/Ziel "
              "durchnummeriert (nicht die offiziellen Kurvennummern). Mit Live-Aufnahme zählt der Schräglauf vorne/hinten, "
-             "aus MoTeC nur Lenkwinkel/Gierrate – dort Einzelwerte mit Vorsicht._\n")
+             "aus MoTeC nur Lenkwinkel/Gierrate – dort Einzelwerte mit Vorsicht. ABS / TC: Sekunden je Runde, in denen ABS "
+             "(Bremszone) bzw. TC (Ausgang) regeln; 🟠 = stark, Rad blockiert trotz ABS oder Wheelspin hinten._\n")
     return L
 
 
@@ -262,7 +273,8 @@ def _lap_tables(res: Result, smode: dict[int, str]) -> list[str]:
             zeit = _lt(r.lap_s)
             if r.clean and r.lap_s == best:
                 zeit = f"**{zeit}**"
-            L.append(f"| {r.num} | {r.kind} | {zeit} | {delta} | {'ja' if r.clean else 'nein'} | {ptxt} | {ttxt} |")
+            ok = "gestrichen" if getattr(r, "excl", False) else "ja" if r.clean else "nein"
+            L.append(f"| {r.num} | {r.kind} | {zeit} | {delta} | {ok} | {ptxt} | {ttxt} |")
         L.append("")
     L.append("_Typ: Start = vom Grid bis zur Linie, Outlap = aus der Box, Box/Stopp = Runde mit Stillstand "
              "(Boxenstopp oder Return-to-Pit), Inlap = letzte Fahrt bis zum Session-Ende. Drücke = Mittel bei > 80 km/h._")

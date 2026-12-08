@@ -50,6 +50,13 @@ class LiveLogger(threading.Thread):
         self.recorder = Recorder()
         from .livebalance import BalanceMonitor, load_settings
         self.monitor = BalanceMonitor(load_settings())
+        from .livetraffic import TrafficMonitor, load_settings as traffic_settings
+        self.traffic = TrafficMonitor(traffic_settings())
+        from .livegrip import GripMonitor, load_settings as grip_settings
+        self.grip = GripMonitor(grip_settings())
+        self._grip_car = None
+        from .fueldb import LiveFuel
+        self.fuel = LiveFuel()
         self.state = "Live-Mitschnitt: warte auf ACC …"
         self.count = 0
         self._stop = threading.Event()
@@ -57,6 +64,7 @@ class LiveLogger(threading.Thread):
     def stop(self):
         self._stop.set()
         self.monitor.stop()
+        self.grip.stop()
 
     def run(self):
         from .shm import ACCReader, wstr
@@ -86,6 +94,21 @@ class LiveLogger(threading.Thread):
                     car, track = wstr(s.carModel), wstr(s.track)
                     self.recorder.add(p, g, s, now, car, track)
                     self.monitor.update(p, g, now)
+                    try:
+                        self.traffic.update(p, g, now, track)
+                    except Exception as e:      # Verkehrsmeldung darf den Mitschnitt nie stören
+                        self.traffic.error = str(e)
+                    try:
+                        if car != self._grip_car:       # anderes Auto -> Radradius neu lernen
+                            self._grip_car = car
+                            self.grip.reset_calibration()
+                        self.grip.update(p, g, now)
+                    except Exception as e:      # Grip-Warnung darf den Mitschnitt nie stören
+                        self.grip.error = str(e)
+                    try:
+                        self.fuel.update(p, g, now, car, track)     # Sprit-Datenbank, Runde für Runde
+                    except Exception as e:
+                        self.fuel.error = str(e)
                     if now - written_at >= self.interval:
                         written_at = now
                         rec = dict(ts=round(now, 1), session=int(g.session), left=round(g.sessionTimeLeft / 1000.0, 1),

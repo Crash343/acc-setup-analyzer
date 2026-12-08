@@ -145,6 +145,37 @@ FUEL_RESERVE_LAPS = 1.0   # Sicherheitsreserve
 FORMATION_LAPS = 1.0      # Rennen: Formationsrunde (verbraucht Sprit, zählt nicht zur Renndauer)
 INLAP_LAPS = 1.0          # Quali: zurück in die Box nach der Zielflagge
 QUICK_LAPS = 3            # Quali "kurz": so viele schnelle Runden
+
+
+def race_laps(minutes: float, lap_s: float) -> int:
+    """Runden in einem Zeitrennen: nach Ablauf der Zeit wird die angefangene Runde noch zu Ende gefahren."""
+    return int(math.floor(minutes * 60.0 / lap_s + 1e-9)) + 1
+
+
+def race_fuel(minutes: float, lap_s: float, per_lap: float, formation: float = FORMATION_LAPS,
+              reserve: float = FUEL_RESERVE_LAPS) -> dict:
+    """Spritbedarf für ein Zeitrennen.
+
+    Rückgabe: dict(race_laps, laps (inkl. Formation/Reserve), exact (Liter), liters (aufgerundet, ganze Liter)).
+    """
+    if not minutes or minutes <= 0 or not lap_s or lap_s <= 0 or not per_lap or per_lap <= 0:
+        raise ValueError("Renndauer, Rundenzeit und Verbrauch müssen größer als 0 sein.")
+    n = race_laps(minutes, lap_s)
+    laps = n + (formation or 0) + (reserve or 0)
+    exact = laps * per_lap
+    return dict(race_laps=n, laps=laps, exact=exact, liters=max(2, int(math.ceil(exact - 1e-9))))
+
+
+def parse_laptime(txt: str) -> float | None:
+    """'1:58.3', '1:58,3' oder '118.3' -> Sekunden; None wenn nicht lesbar."""
+    t = str(txt).strip().replace(",", ".")
+    m = re.fullmatch(r"(?:(\d+):)?(\d+(?:\.\d*)?)", t)
+    if not m:
+        return None
+    v = float(m.group(2)) + 60 * int(m.group(1) or 0)
+    return v if v > 0 else None
+
+
 TEMP_RE = re.compile(r"(\d{1,2})\s*C[ _\-]+(\d{1,2})\s*C", re.I)
 
 
@@ -184,7 +215,7 @@ def fuel_variants(setup: dict, res, mode: str, cond: dict | None) -> list[dict]:
     if mode == "race":
         if not T or not lap:
             return [make("race", "Rennen", None, "Renndauer unbekannt – Live-Mitschnitt oder selbst eintragen")]
-        n = math.ceil(T * 60 / lap)
+        n = race_laps(T, lap)
         return [make("race", f"Rennen {T} min", n + FORMATION_LAPS + FUEL_RESERVE_LAPS,
                      f"{T} min bei Ø {_lt(lap)} → {n} Runden + Formationsrunde + {FUEL_RESERVE_LAPS:.0f} Reserve")]
     if mode == "quali":

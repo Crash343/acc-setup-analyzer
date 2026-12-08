@@ -19,13 +19,15 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
 
-from . import analysis, compare, livebalance, livelog, livesession, pipeline, report, setupio
+from . import (analysis, compare, fueldb, livebalance, livegrip, livelog, livesession, livetraffic, pipeline, report,
+               setupio, telemetry99)
 from . import knowledge as K
 from .livelog import docs_dir
 from .schema import WHEELS
 
 ICON = {"ok": "✔", "info": "ℹ", "warn": "⚠", "action": "🔧"}
-CHOICES = {"Rennen": "race", "Quali": "quali", "–": None}
+CHOICES = {"Rennen": "race", "Quali": "quali", "nicht auswerten": None}
+STINT_BREAK = ("Start", "Outlap", "Box/Stopp")   # Rundentypen, mit denen ein neuer Stint beginnt (ldimport.KIND_*)
 TAB_TITLE = {"race": "🏁 Rennen", "quali": "⏱ Quali", "all": "Auswertung"}
 
 
@@ -100,6 +102,8 @@ class ModeTab(ttk.Frame):
         if ct:
             t.insert("end", ct + "\n", "dim")
         t.insert("end", f"{st['laps_valid']} gültige Runden.", "dim")
+        if st.get("laps_excluded"):
+            t.insert("end", f" {st['laps_excluded']} Runde(n) von Hand gestrichen (Reiter „Runden“).", "dim")
         if self.mode == "quali":
             t.insert("end", " Alle gezeiteten Runden zählen (die Outlap wärmt die Reifen an). Wenige Runden → Werte mit Vorsicht.", "dim")
         t.insert("end", "\n")
@@ -127,6 +131,11 @@ class ModeTab(ttk.Frame):
             for row in (("fl", "fr"), ("rl", "rr")):
                 t.insert("end", "  " + "      ".join(
                     f"{names[w]}: Reifen {report._num(tp['tyre'][w])} °C, Bremse {report._num(tp['brake_peak'][w])} °C" for w in row) + "\n")
+        fuel = ((self.evals or {}).get(self.mode) or {}).get("fuel")
+        if fuel:
+            t.insert("end", "Sprit am Session-Ende\n", "h")
+            for line in pipeline.fuel_lines(fuel):
+                t.insert("end", f"  {line}\n")
         corner_lines(t, st.get("corners"))
 
         todo = [f for f in res.findings if f.level == "action"]
@@ -217,17 +226,22 @@ def corner_lines(t: ScrolledText, corners: list | None):
     if not corners:
         return
     t.insert("end", "Balance je Kurve\n", "h")
-    t.insert("end", f"  {'Kurve':6s}{'Pos.':>6s}{'min.':>10s}   " + "".join(f"{x:24s}" for x in analysis.PHASE_DE.values()) + "\n", "monob")
+    t.insert("end", f"  {'Kurve':6s}{'Pos.':>6s}{'min.':>10s}   " + "".join(f"{x:24s}" for x in analysis.PHASE_DE.values())
+             + "ABS / TC je Runde\n", "monob")
     for c in corners:
         t.insert("end", f"  {'K' + str(c['no']):6s}{c['apex'] * 100:5.0f}%{c['vmin']:5.0f} km/h   ", "mono")
         for k in analysis.PHASE_DE:
             p = c["phases"].get(k)
             bad = p is not None and p["verdict"] != "neutral"
             t.insert("end", f"{analysis.verdict_text(p):24s}", ("mono", p["verdict"]) if bad else "mono")
+        gt, gbad = analysis.grip_text(c.get("grip"))
+        t.insert("end", gt, ("mono", "grip") if gbad else "mono")
         t.insert("end", "\n")
     t.insert("end", "blau = Untersteuern (schiebt über die Vorderräder), rot = Übersteuern (Heck kommt). Pos. = % der Runde ab "
                     "Start/Ziel, min. = langsamste Stelle. K1, K2 … sind eigene Nummern, nicht die offiziellen Kurven. "
-                    "Einzelne Kurven sind oft Fahrstil – Setup erst ändern, wenn es sich über mehrere Kurven zeigt.\n", "dim")
+                    "Einzelne Kurven sind oft Fahrstil – Setup erst ändern, wenn es sich über mehrere Kurven zeigt.\n"
+                    "ABS / TC: Sekunden je Runde, in denen ABS (Bremszone) bzw. TC (Ausgang) regeln; orange = stark (fast die "
+                    "ganze Phase), Rad blockiert trotz ABS oder Wheelspin hinten.\n", "dim")
 
 
 class LiveTab(ModeTab):
@@ -255,7 +269,57 @@ class LiveTab(ModeTab):
         self.btn_report = ttk.Button(bar, text="Report öffnen", state="disabled", command=self.app.open_live_report)
         self.btn_report.pack(side="right")
         ttk.Label(self, textvariable=self.info, foreground="#0a6", wraplength=1050, justify="left").pack(anchor="w", padx=8)
+        self._traffic_box()
         self._balance_box()
+        self._grip_box()
+
+    def _traffic_box(self):
+        """Meldung, wenn ein schnelleres Auto von hinten auf X Sekunden herankommt."""
+        box = ttk.LabelFrame(self, text="Verkehr von hinten – Meldung, wenn ein schnelleres Auto herankommt")
+        box.pack(fill="x", padx=4, pady=(2, 2))
+        st = livetraffic.load_settings()
+        self.tr_on = tk.BooleanVar(value=bool(st["enabled"]))
+        self.tr_gap = tk.StringVar(value=f"{st['gap_s']:g}")
+        self.tr_sound = tk.BooleanVar(value=bool(st["sound"]))
+        self.tr_voice = tk.BooleanVar(value=bool(st["voice"]))
+        ttk.Checkbutton(box, text="an", variable=self.tr_on, command=self.app.apply_traffic_settings).grid(row=0, column=0, padx=(8, 4))
+        ttk.Label(box, text="melden ab").grid(row=0, column=1, sticky="e")
+        e = ttk.Entry(box, textvariable=self.tr_gap, width=4)
+        e.grid(row=0, column=2, padx=2)
+        self.tr_gap.trace_add("write", lambda *_: self.app.apply_traffic_settings())
+        ttk.Label(box, text="s Abstand").grid(row=0, column=3, sticky="w")
+        ttk.Checkbutton(box, text="Ton", variable=self.tr_sound, command=self.app.apply_traffic_settings).grid(row=0, column=4, padx=(12, 2))
+        ttk.Checkbutton(box, text="Sprachansage", variable=self.tr_voice, command=self.app.apply_traffic_settings).grid(row=0, column=5, padx=2)
+        ttk.Button(box, text="Testen", command=self.app.test_traffic).grid(row=0, column=6, padx=8)
+        self.tr_now = tk.StringVar(value="")
+        self.tr_label = tk.Label(box, textvariable=self.tr_now, font=("Segoe UI", 11, "bold"), anchor="w", padx=6)
+        self.tr_label.grid(row=0, column=7, sticky="ew", padx=6)
+        self.tr_quiet = tk.StringVar(value=str(int(st.get("race_quiet_laps", 3))))
+        ttk.Label(box, text="Rennstart: erste").grid(row=1, column=0, columnspan=2, sticky="e", pady=(2, 0))
+        ttk.Entry(box, textvariable=self.tr_quiet, width=4).grid(row=1, column=2, padx=2, pady=(2, 0))
+        self.tr_quiet.trace_add("write", lambda *_: self.app.apply_traffic_settings())
+        ttk.Label(box, text="Runden keine Meldung (0 = immer melden)").grid(row=1, column=3, columnspan=5, sticky="w",
+                                                                         pady=(2, 0))
+        self.tr_last = tk.StringVar(value="")
+        ttk.Label(box, textvariable=self.tr_last, foreground="#666").grid(row=2, column=0, columnspan=8, sticky="w", padx=8)
+        box.columnconfigure(7, weight=1)
+        self._tr_bg = self.tr_label.cget("background")
+
+    def traffic_settings(self) -> dict:
+        out = dict(enabled=bool(self.tr_on.get()), sound=bool(self.tr_sound.get()), voice=bool(self.tr_voice.get()))
+        try:
+            g = float(self.tr_gap.get().replace(",", "."))
+            if 0.3 <= g <= 20:
+                out["gap_s"] = g
+        except ValueError:
+            pass
+        try:
+            q = int(self.tr_quiet.get().strip())
+            if 0 <= q <= 50:
+                out["race_quiet_laps"] = q
+        except ValueError:
+            pass
+        return out
 
     def _balance_box(self):
         """Echtzeit Unter-/Übersteuern mit Ton (wie bei ACC Race Engineer)."""
@@ -291,6 +355,50 @@ class LiveTab(ModeTab):
         ttk.Label(box, text="Tief = Untersteuern, hoch = Übersteuern; je stärker, desto schneller die Töne. Schwelle = Schräglauf vorne − hinten in Grad "
                             "(kleiner = empfindlicher). Zähler: Bremsen / Rollen / Gas, langsam/schnell nach der km/h-Grenze.",
                   foreground="#666", wraplength=1050).grid(row=2, column=0, columnspan=12, sticky="w", padx=8, pady=(2, 0))
+
+    def _grip_box(self):
+        """Ton bei blockierenden / durchdrehenden Rädern und bei TC/ABS im Dauereinsatz."""
+        box = ttk.LabelFrame(self, text="Räder blockieren / drehen durch, TC/ABS im Dauereinsatz – Ton nur bei echten Ausreißern")
+        box.pack(fill="x", padx=4, pady=(0, 4))
+        st = livegrip.load_settings()
+        self.gr_vars = {k: tk.BooleanVar(value=bool(st[k])) for k in ("lock", "spin", "tc_long", "abs_long", "sound")}
+        self.gr_secs = {k: tk.StringVar(value=f"{st[k]:g}") for k in ("tc_long_s", "abs_long_s")}
+        apply = self.app.apply_grip_settings
+        col = 0
+        for key, lab, sec in (("lock", "Blockieren", None), ("spin", "Wheelspin", None),
+                              ("tc_long", "TC länger als", "tc_long_s"), ("abs_long", "ABS länger als", "abs_long_s")):
+            ttk.Checkbutton(box, text=lab, variable=self.gr_vars[key], command=apply).grid(row=0, column=col, padx=(8, 2), sticky="w")
+            col += 1
+            if sec:
+                ttk.Entry(box, textvariable=self.gr_secs[sec], width=4).grid(row=0, column=col, sticky="w")
+                self.gr_secs[sec].trace_add("write", lambda *_: apply())
+                ttk.Label(box, text="s").grid(row=0, column=col + 1, sticky="w", padx=(1, 6))
+                col += 2
+        ttk.Checkbutton(box, text="Ton", variable=self.gr_vars["sound"], command=apply).grid(row=0, column=col, padx=(12, 2))
+        btns = ttk.Frame(box)
+        btns.grid(row=0, column=col + 1, sticky="w", padx=6)
+        ttk.Label(btns, text="Testen:").pack(side="left")
+        for kind, lab in (("lock", "Blockieren"), ("spin", "Wheelspin"), ("tc", "TC/ABS")):
+            ttk.Button(btns, text=lab, width=10, command=lambda k=kind: self.app.test_grip(k)).pack(side="left", padx=1)
+        self.gr_counts = tk.StringVar(value="")
+        ttk.Label(box, textvariable=self.gr_counts, font=("Segoe UI", 10, "bold")).grid(row=1, column=0, columnspan=6, sticky="w", padx=8)
+        self.gr_last = tk.StringVar(value="")
+        ttk.Label(box, textvariable=self.gr_last, foreground="#666").grid(row=1, column=6, columnspan=8, sticky="w", padx=8)
+        ttk.Label(box, text="Blockieren = zwei tiefe Brummtöne, Wheelspin = drei schnelle hohe Töne, TC/ABS lang = ein langer Ton. "
+                            "Normales kurzes ABS-/TC-Regeln piept bewusst nicht. Die ersten Sekunden auf der Geraden lernt das Tool "
+                            "den Radumfang. Wo genau es passiert, steht nach der Runde in „Balance je Kurve“.",
+                  foreground="#666", wraplength=1050, justify="left").grid(row=2, column=0, columnspan=14, sticky="w", padx=8)
+
+    def grip_settings(self) -> dict:
+        out = {k: bool(v.get()) for k, v in self.gr_vars.items()}
+        for k, v in self.gr_secs.items():
+            try:
+                x = float(v.get().replace(",", "."))
+                if 0.2 <= x <= 10:
+                    out[k] = x
+            except ValueError:
+                pass
+        return out
 
     def balance_settings(self) -> dict:
         out = dict(sound=bool(self.sound_var.get()))
@@ -333,6 +441,12 @@ class LiveTab(ModeTab):
                         "2. Hier die Empfehlungen ansehen (die 1. Runde nach der Box zählt beim Druck nicht – Reifen noch kalt).\n"
                         "3. Das Preset in ACC im Setup-Menü unter eigenem Namen speichern und oben als „Gefahrenes Setup“ wählen – "
                         "dann unten das angepasste Setup speichern, in ACC laden und weiterfahren.\n\n")
+        t.insert("end", "Verkehr von hinten: ", "b")
+        t.insert("end", "Kommt ein schnelleres Auto auf 3 s heran (oben einstellbar), gibt es Ton und Sprachansage. "
+                        "Die erste Runde lernt das Tool die Strecke.\n\n")
+        t.insert("end", "Blockieren / Wheelspin / TC lang: ", "b")
+        t.insert("end", "eigener Ton, nur bei echten Ausreißern – normales kurzes ABS-/TC-Regeln piept nicht. Nach der Runde "
+                        "steht je Kurve, wo ABS und TC wie stark arbeiten.\n\n")
         t.insert("end", "Live misst ACC zusätzlich den Schräglauf jedes Rads – damit ist Unter-/Übersteuern genauer als aus dem "
                         "MoTeC-File. Die Daten der laufenden Session bleiben nur im Speicher; bei einer neuen Session beginnt die "
                         "Live-Auswertung von vorn.\n", "dim")
@@ -719,6 +833,302 @@ class CompareTab(ttk.Frame):
         self._plot((max(0, sct["x0"] * L - 100), min(L, sct["x1"] * L + 50)))
 
 
+class RaceCalcTab(ttk.Frame):
+    """Rennrechner: Renndauer eingeben -> Liter Sprit. Rundenzeit und Verbrauch kommen aus Aufnahme/Live/Setup
+    und lassen sich überschreiben."""
+
+    FIELDS = ("minutes", "lap", "per_lap")
+
+    def __init__(self, master, app: "App"):
+        super().__init__(master, padding=12)
+        self.app = app
+        self.v = {k: tk.StringVar() for k in self.FIELDS}
+        self.src = {k: tk.StringVar() for k in self.FIELDS}
+        self.formation = tk.BooleanVar(value=True)
+        self.reserve = tk.StringVar(value=f"{setupio.FUEL_RESERVE_LAPS:g}")
+        self.user = set()          # vom Benutzer geänderte Felder werden nicht mehr automatisch überschrieben
+        self._filling = False
+
+        ttk.Label(self, text="⛽ Spritrechner Rennen", font=("Segoe UI", 13, "bold")).grid(row=0, column=0, columnspan=4, sticky="w")
+        ttk.Label(self, text="Rechts Wagen + Strecke wählen (Sprit-Datenbank) und Renndauer eintragen. Rundenzeit und Verbrauch "
+                             "lassen sich überschreiben.", foreground="#666").grid(row=1, column=0, columnspan=4, sticky="w", pady=(0, 10))
+        big = ("Segoe UI", 12)
+        rows = (("minutes", "Renndauer [min]"), ("lap", "Ø Rundenzeit [m:ss.s]"), ("per_lap", "Verbrauch [l/Runde]"))
+        for i, (k, lab) in enumerate(rows, 2):
+            ttk.Label(self, text=lab, font=big).grid(row=i, column=0, sticky="w", pady=4)
+            e = ttk.Entry(self, textvariable=self.v[k], width=10, font=big, justify="right")
+            e.grid(row=i, column=1, sticky="w", padx=8)
+            e.bind("<KeyRelease>", lambda ev, k=k: self._edited(k))
+            ttk.Label(self, textvariable=self.src[k], foreground="#666").grid(row=i, column=2, columnspan=2, sticky="w")
+        ttk.Checkbutton(self, text="Formationsrunde (+1 Runde)", variable=self.formation, command=self.calc).grid(
+            row=5, column=0, columnspan=2, sticky="w", pady=4)
+        rf = ttk.Frame(self)
+        rf.grid(row=6, column=0, columnspan=3, sticky="w", pady=4)
+        ttk.Label(rf, text="Reserve [Runden]", font=big).pack(side="left")
+        sp = ttk.Spinbox(rf, from_=0, to=5, increment=0.5, width=5, textvariable=self.reserve, command=self.calc, font=big)
+        sp.pack(side="left", padx=8)
+        sp.bind("<KeyRelease>", lambda e: self.calc())
+        ttk.Button(self, text="Werte aus Aufnahme/Live übernehmen", command=lambda: self.prefill(force=True)).grid(
+            row=7, column=0, columnspan=2, sticky="w", pady=(6, 12))
+
+        self.result = tk.StringVar()
+        self.detail = tk.StringVar()
+        ttk.Label(self, textvariable=self.result, font=("Segoe UI", 22, "bold"), foreground="#1c5fd1").grid(
+            row=8, column=0, columnspan=4, sticky="w")
+        ttk.Label(self, textvariable=self.detail, font=("Segoe UI", 10), justify="left").grid(row=9, column=0, columnspan=4, sticky="nw")
+        self.columnconfigure(3, weight=1)
+        for k in ("lap", "per_lap"):
+            self.src[k].set("– keine Daten, bitte eintragen")
+        self._build_db()
+        self.calc()
+
+    # ------------------------------------------------------------------ Sprit-Datenbank
+    def _build_db(self):
+        f = ttk.LabelFrame(self, text="Sprit-Datenbank – gemessene Werte je Wagen + Strecke", padding=8)
+        f.grid(row=0, column=4, rowspan=10, sticky="nsew", padx=(24, 0))
+        self.columnconfigure(4, weight=2)
+        self.rowconfigure(9, weight=1)
+        self.db_car, self.db_track = tk.StringVar(), tk.StringVar()
+        ttk.Label(f, text="Wagen").grid(row=0, column=0, sticky="w")
+        self.cb_car = ttk.Combobox(f, textvariable=self.db_car, state="readonly", width=34)
+        self.cb_car.grid(row=0, column=1, sticky="w", padx=6, pady=2)
+        ttk.Label(f, text="Strecke").grid(row=1, column=0, sticky="w")
+        self.cb_track = ttk.Combobox(f, textvariable=self.db_track, state="readonly", width=34)
+        self.cb_track.grid(row=1, column=1, sticky="w", padx=6, pady=2)
+        self.cb_car.bind("<<ComboboxSelected>>", lambda e: self._db_car_chosen())
+        self.cb_track.bind("<<ComboboxSelected>>", lambda e: self._db_use())
+        self.db_info = tk.StringVar()
+        ttk.Label(f, textvariable=self.db_info, foreground="#1c5fd1", font=("Segoe UI", 10, "bold"), justify="left").grid(
+            row=2, column=0, columnspan=3, sticky="w", pady=(6, 4))
+        cols, heads, widths = ("date", "src", "laps", "per", "lap"), ("Datum", "Session", "Runden", "l/Runde", "Ø Runde"), \
+            (120, 140, 60, 65, 75)
+        self.db_tree = ttk.Treeview(f, columns=cols, show="headings", height=8, selectmode="extended")
+        for c, h, w in zip(cols, heads, widths):
+            self.db_tree.heading(c, text=h)
+            self.db_tree.column(c, width=w, anchor="w" if c in ("date", "src") else "center")
+        self.db_tree.grid(row=3, column=0, columnspan=3, sticky="nsew")
+        f.rowconfigure(3, weight=1)
+        f.columnconfigure(2, weight=1)
+        bf = ttk.Frame(f)
+        bf.grid(row=4, column=0, columnspan=3, sticky="w", pady=(4, 0))
+        ttk.Button(bf, text="Messung löschen", command=self._db_delete).pack(side="left")
+        ttk.Label(f, text="Wird während der Fahrt gemessen, solange unten „Live-Mitschnitt“ an ist: ab 2 sauberen Runden "
+                          "(ohne Box/Nachtanken) steht die Session hier und wird jede Runde aktualisiert. Nur echte "
+                          "Messwerte; Werte = Median aller Messungen.",
+                  foreground="#666", wraplength=470, justify="left").grid(row=5, column=0, columnspan=3, sticky="w", pady=(6, 0))
+        self.refresh_db()
+
+    def refresh_db(self, car: str | None = None, track: str | None = None):
+        """Auswahllisten neu füllen; car/track (z. B. von der gerade ausgewerteten Fahrt) vorauswählen."""
+        self.db = fueldb.load()
+        cars = [fueldb.nice(c) for c in fueldb.cars(self.db)]
+        self._car_names = dict(zip(cars, fueldb.cars(self.db)))
+        self.cb_car["values"] = cars
+        if car and fueldb.nice(car) in self._car_names:
+            self.db_car.set(fueldb.nice(car))
+        elif self.db_car.get() not in self._car_names:
+            self.db_car.set(cars[0] if len(cars) == 1 else "")
+        self._db_car_chosen(track)
+        if not cars:
+            self.db_info.set("Noch keine Messungen. Mit offenem Analyzer (Live-Mitschnitt an) ein paar Runden fahren.")
+
+    def _db_car_chosen(self, track: str | None = None):
+        car = self._car_names.get(self.db_car.get())
+        names = fueldb.tracks(self.db, car) if car else []
+        self._track_names = {fueldb.nice(t): t for t in names}
+        self.cb_track["values"] = list(self._track_names)
+        if track and fueldb.nice(track) in self._track_names:
+            self.db_track.set(fueldb.nice(track))
+        elif self.db_track.get() not in self._track_names:
+            self.db_track.set(next(iter(self._track_names)) if len(self._track_names) == 1 else "")
+        self._db_use()
+
+    def _db_sel(self):
+        return self._car_names.get(self.db_car.get()), self._track_names.get(self.db_track.get())
+
+    def _db_use(self):
+        """Gewählten Eintrag anzeigen und Rundenzeit + Verbrauch in den Rechner übernehmen."""
+        self.db_tree.delete(*self.db_tree.get_children())
+        car, track = self._db_sel()
+        sm = fueldb.summary(self.db, car, track) if car and track else None
+        if not sm:
+            if self._car_names:
+                self.db_info.set("Wagen und Strecke wählen.")
+            return
+        e = self.db["entries"][fueldb.key(car, track)]
+        for sid, x in sorted(e["samples"].items(), key=lambda kv: kv[1].get("date") or "", reverse=True):
+            self.db_tree.insert("", "end", iid=sid, values=(x.get("date", ""), x.get("src", ""), f"{x['laps']:.1f}",
+                                                           f"{x['per_lap']:.2f}", report._lt(x["lap"]) if x.get("lap") else "–"))
+        why = f"Datenbank: {sm['n']} Messung{'' if sm['n'] == 1 else 'en'}, zuletzt {sm['last']}"
+        self.db_info.set(f"{sm['per_lap']:.2f} l/Runde · Ø Runde {report._lt(sm['lap']) if sm['lap'] else '–'} · "
+                         f"{sm['n']} Messung{'' if sm['n'] == 1 else 'en'}")
+        self._filling = True
+        try:
+            self.v["per_lap"].set(f"{sm['per_lap']:.2f}")
+            self.src["per_lap"].set(why)
+            self.user.add("per_lap")
+            if sm["lap"]:
+                self.v["lap"].set(report._lt(sm["lap"]))
+                self.src["lap"].set(why)
+                self.user.add("lap")
+        finally:
+            self._filling = False
+        self.calc()
+
+    def _db_delete(self):
+        car, track = self._db_sel()
+        ids = self.db_tree.selection()
+        if not (car and track and ids):
+            messagebox.showinfo("Sprit-Datenbank", "Erst eine oder mehrere Messungen in der Liste markieren.")
+            return
+        if not messagebox.askyesno("Sprit-Datenbank", f"{len(ids)} Messung(en) löschen?"):
+            return
+        db = fueldb.load()
+        for sid in ids:
+            fueldb.delete(db, car, track, sid)
+        fueldb.save(db)
+        self.refresh_db(car, track)
+
+    def _edited(self, k):
+        if not self._filling:
+            self.user.add(k)
+            if k != "minutes":
+                self.src[k].set("eigene Eingabe")
+        self.calc()
+
+    # ------------------------------------------------------------------ Vorbelegung
+    def _sources(self) -> dict:
+        """Beste verfügbare Werte: Live-Auswertung vor MoTeC-Auswertung, Rennen vor anderen Modi, Setup als Notlösung."""
+        out = {}
+        for label, ev in (("Live", getattr(self.app.live_tab, "evals", None)), ("Aufnahme", self.app.evals)):
+            for mode in ("race", "all", "quali"):
+                e = (ev or {}).get(mode)
+                if not e:
+                    continue
+                lap = e["res"].stats.get("lap_ref")
+                c = e.get("cond") or {}
+                if lap and "lap" not in out:
+                    out["lap"] = (lap, f"Ø gültige Runden ({label})")
+                if c.get("fuel_per_lap") and "per_lap" not in out:
+                    out["per_lap"] = (c["fuel_per_lap"], f"gemessen ({label})")
+                if mode == "race" and c.get("minutes") and "minutes" not in out:
+                    out["minutes"] = (c["minutes"], f"aus ACC ({label})")
+        st = self.app.setup
+        if st is not None and "per_lap" not in out:
+            fpl = setupio._get(st, K.P_FUEL_PER_LAP)
+            if fpl:
+                out["per_lap"] = (fpl, "Schätzung von ACC im Setup")
+        return out
+
+    def prefill(self, force: bool = False):
+        if force:
+            self.user.clear()
+        self._filling = True
+        try:
+            for k, (val, why) in self._sources().items():
+                if k in self.user:
+                    continue
+                if k == "minutes":
+                    if self.v[k].get().strip() and not force:
+                        continue
+                    self.v[k].set(f"{val:g}")
+                elif k == "lap":
+                    self.v[k].set(report._lt(val))
+                else:
+                    self.v[k].set(f"{val:.2f}")
+                self.src[k].set(why)
+        finally:
+            self._filling = False
+        self.calc()
+
+    # ------------------------------------------------------------------ Rechnung
+    def calc(self):
+        def num(k):
+            try:
+                return float(self.v[k].get().strip().replace(",", "."))
+            except ValueError:
+                return None
+        T, per = num("minutes"), num("per_lap")
+        lap = setupio.parse_laptime(self.v["lap"].get())
+        try:
+            res = max(0.0, float(self.reserve.get().replace(",", ".")))
+        except ValueError:
+            res = setupio.FUEL_RESERVE_LAPS
+        missing = [n for n, x in (("Renndauer", T), ("Rundenzeit", lap), ("Verbrauch", per)) if not x or x <= 0]
+        if missing:
+            self.result.set("")
+            self.detail.set("Es fehlt: " + ", ".join(missing) + ".")
+            return
+        r = setupio.race_fuel(T, lap, per, formation=1.0 if self.formation.get() else 0.0, reserve=res)
+        self.result.set(f"➜ {r['liters']} l tanken")
+        parts = [f"{r['race_laps']} Rennrunden"]
+        if self.formation.get():
+            parts.append("1 Formationsrunde")
+        if res > 0:
+            parts.append(f"{res:g} Runde{'' if res == 1 else 'n'} Reserve")
+        self.detail.set(
+            f"{T:g} min bei Ø {report._lt(lap)} → {r['race_laps']} Runden (die bei Zeitablauf angefangene Runde wird zu Ende gefahren)\n"
+            f"{' + '.join(parts)} = {r['laps']:g} Runden × {per:.2f} l = {r['exact']:.1f} l → aufgerundet {r['liters']} l\n"
+            f"Pro Minute Renndauer etwa {60 / lap * per:.1f} l mehr oder weniger.")
+
+
+def stint_of(laps_info: list[dict], lap: int) -> list[int]:
+    """Alle Runden des Stints, zu dem `lap` gehört: gleiche Session, von der letzten Start-/Out-/Stopp-Runde (inkl.)
+    bis vor die nächste."""
+    me = next((l for l in laps_info if l["lap"] == lap), None)
+    if me is None:
+        return [lap]
+    ls = sorted((l for l in laps_info if l["session"] == me["session"]), key=lambda l: l["lap"])
+    i = next(k for k, l in enumerate(ls) if l["lap"] == lap)
+    a = i
+    while a > 0 and ls[a]["kind"] not in STINT_BREAK:
+        a -= 1
+    b = i + 1
+    while b < len(ls) and ls[b]["kind"] not in STINT_BREAK:
+        b += 1
+    return [l["lap"] for l in ls[a:b]]
+
+
+def _excluded_path() -> Path:
+    return docs_dir() / "ACC-Analyse" / "gestrichene_runden.json"
+
+
+def _excluded_key(meta: dict | None) -> str | None:
+    return str((meta or {}).get("source") or "") or None
+
+
+def load_excluded(meta: dict | None) -> set[int]:
+    """Gestrichene Runden der Aufnahme (gemerkt über den Dateinamen der .ld)."""
+    import json
+    key = _excluded_key(meta)
+    try:
+        data = json.loads(_excluded_path().read_text(encoding="utf-8"))
+        return {int(x) for x in data.get(key, [])} if key else set()
+    except (OSError, ValueError, AttributeError, TypeError):
+        return set()
+
+
+def save_excluded(meta: dict | None, laps: set[int]):
+    import json
+    key = _excluded_key(meta)
+    if not key:
+        return
+    p = _excluded_path()
+    try:
+        data = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+    except (OSError, ValueError):
+        data = {}
+    if laps:
+        data[key] = sorted(int(x) for x in laps)
+    else:
+        data.pop(key, None)
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(data, indent=1), encoding="utf-8")
+    except OSError:
+        pass
+
+
 def newest_setup(meta: dict | None) -> Path | None:
     """Zuletzt gespeicherte .json im Setup-Ordner von Auto/Strecke (z. B. das eben gesicherte Aggressive-Preset)."""
     if not meta:
@@ -770,6 +1180,7 @@ def _text(master) -> ScrolledText:
     t.tag_configure("monob", font=("Consolas", 10, "bold"))
     t.tag_configure("us", foreground="#1c5fd1", font=("Consolas", 10, "bold"))
     t.tag_configure("os", foreground="#c62828", font=("Consolas", 10, "bold"))
+    t.tag_configure("grip", foreground="#e65100", font=("Consolas", 10, "bold"))
     t.configure(state="disabled")
     return t
 
@@ -787,6 +1198,7 @@ class App(tk.Tk):
         self.minsize(900, 650)
         self.q: queue.Queue = queue.Queue()
         self.df = self.meta = self.evals = self.setup = None
+        self.excluded: set[int] = set()        # gestrichene Runden (Spalte lap) der geladenen Aufnahme
         self.html: Path | None = None
         self.sess_vars: dict[int, tk.StringVar] = {}
         self.mode_tabs: dict[str, ModeTab] = {}
@@ -815,6 +1227,9 @@ class App(tk.Tk):
                 self.status.set(f"Neueste Aufnahme vorausgewählt: {n.name} – „Laden“ klicken.")
         self.after(100, self._poll)
         self.toggle_live()
+        self._tele_result = None
+        if self.tele_var.get():
+            self._run_telemetry()
         self.protocol("WM_DELETE_WINDOW", self._close)
         if ld:
             self.after(200, self.load)
@@ -839,7 +1254,8 @@ class App(tk.Tk):
         self.btn_load.pack(side="left")
         top.columnconfigure(1, weight=1)
 
-        self.sess_frame = ttk.LabelFrame(self, text="Sessions in der Aufnahme – Zuordnung Rennen / Quali / – (nicht auswerten)")
+        self.sess_frame = ttk.LabelFrame(self, text="Sessions/Stints in der Aufnahme – Rennen / Quali / nicht auswerten "
+                                                    "(einzelne Runden oder Stints streichen: Reiter „Runden“)")
         self.sess_frame.pack(fill="x", **pad)
         ttk.Label(self.sess_frame, text="– noch keine Aufnahme geladen –").pack(anchor="w", **pad)
 
@@ -871,16 +1287,30 @@ class App(tk.Tk):
         self.nb.add(self.overview, text="Übersicht")
 
         lt = ttk.Frame(self.nb)
+        lbar = ttk.Frame(lt)
+        lbar.pack(side="top", fill="x", pady=(2, 4))
+        ttk.Button(lbar, text="✂ Runden streichen", command=lambda: self.set_excluded(True)).pack(side="left")
+        ttk.Button(lbar, text="↺ wieder auswerten", command=lambda: self.set_excluded(False)).pack(side="left", padx=4)
+        ttk.Button(lbar, text="✂ ganzen Stint streichen", command=self.exclude_stint).pack(side="left", padx=4)
+        ttk.Button(lbar, text="alle wieder auswerten", command=self.clear_excluded).pack(side="left", padx=4)
+        self.excl_info = tk.StringVar(value="")
+        ttk.Label(lbar, textvariable=self.excl_info, foreground="#666").pack(side="left", padx=10)
+        ttk.Label(lt, text="Runden markieren (Strg/Shift für mehrere, Doppelklick schaltet um) → gestrichene Runden zählen in keiner "
+                           "Berechnung (Druck-Ø, Temperaturen, Balance, Bestzeit). Stint = Runden ab Start/Outlap/Boxenstopp. "
+                           "Ganze Session weglassen: oben bei der Session „nicht auswerten“ wählen.",
+                  foreground="#666", wraplength=1050, justify="left").pack(side="bottom", anchor="w", pady=(2, 0))
         cols = ("sess", "num", "kind", "time", "delta", "valid", "fl", "fr", "rl", "rr", "temp")
         heads = ("Session", "Rd.", "Typ", "Zeit", "Δ Beste", "gültig", "Druck VL", "VR", "HL", "HR", "Reifentemp.")
-        widths = (150, 45, 85, 85, 80, 55, 70, 55, 55, 55, 85)
-        self.tree = ttk.Treeview(lt, columns=cols, show="headings")
+        widths = (150, 45, 85, 85, 80, 85, 70, 55, 55, 55, 85)
+        self.tree = ttk.Treeview(lt, columns=cols, show="headings", selectmode="extended")
         for c, h, w in zip(cols, heads, widths):
             self.tree.heading(c, text=h)
             self.tree.column(c, width=w, anchor="center" if c not in ("sess", "kind") else "w")
         self.tree.tag_configure("best", background="#d8f5d0")
         self.tree.tag_configure("invalid", foreground="#999")
         self.tree.tag_configure("unused", foreground="#b0b0b0")
+        self.tree.tag_configure("excl", foreground="#c62828", font=("Segoe UI", 9, "overstrike"))
+        self.tree.bind("<Double-1>", self._toggle_lap)
         sb = ttk.Scrollbar(lt, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=sb.set)
         self.tree.pack(side="left", fill="both", expand=True)
@@ -891,6 +1321,8 @@ class App(tk.Tk):
         self.nb.add(self.live_tab, text="🔴 Live")
         self.compare_tab = CompareTab(self.nb, self)
         self.nb.add(self.compare_tab, text="⚖ Vergleich")
+        self.race_tab = RaceCalcTab(self.nb, self)
+        self.nb.add(self.race_tab, text="⛽ Rennrechner")
         self.live_tab.show_intro()
 
         bot = ttk.Frame(self)
@@ -898,6 +1330,9 @@ class App(tk.Tk):
         self.btn_report = ttk.Button(bot, text="Ausführlichen Report im Browser öffnen", command=self.open_report, state="disabled")
         self.btn_report.pack(side="right")
         ttk.Checkbutton(bot, text="Live-Mitschnitt", variable=self.live_var, command=self.toggle_live).pack(side="right", padx=8)
+        self.tele_var = tk.BooleanVar(value=bool(telemetry99.load_settings()["enabled"]))
+        ttk.Checkbutton(bot, text="Telemetrie 99 in allen Setups (beim Start)", variable=self.tele_var,
+                        command=self.toggle_telemetry).pack(side="right", padx=8)
         ttk.Label(bot, textvariable=self.live_status, foreground="#0a6").pack(side="right", padx=8)
         ttk.Label(bot, textvariable=self.status).pack(side="left")
 
@@ -906,14 +1341,25 @@ class App(tk.Tk):
         if self.live_var.get() and self.logger is None:
             self.logger = livelog.LiveLogger()
             self.logger.start()
+            self._speaker_follow()
         elif not self.live_var.get() and self.logger is not None:
             self.logger.stop()
             self.logger = None
             self.live_status.set("")
+            livetraffic.SPEAKER.stop()
+
+    def _speaker_follow(self):
+        """Sprachprozess jetzt starten (Fenster ist gerade bedient), nie erst während der Fahrt."""
+        s = self.logger.traffic.s if self.logger is not None else livetraffic.load_settings()
+        if self.logger is not None and s.get("enabled", True) and s.get("voice"):
+            threading.Thread(target=livetraffic.SPEAKER.start, daemon=True).start()
+        else:
+            livetraffic.SPEAKER.stop()
 
     def _close(self):
         if self.logger is not None:
             self.logger.stop()
+        livetraffic.SPEAKER.stop()
         self.destroy()
 
     # ------------------------------------------------------------------ Bedingungen
@@ -1026,7 +1472,30 @@ class App(tk.Tk):
         except queue.Empty:
             pass
         self._poll_live()
+        r, self._tele_result = getattr(self, "_tele_result", None), None
+        if r is not None:
+            cur = self.status.get()
+            self.status.set(f"{cur}   ·   {telemetry99.summary(r)}" if cur and not cur.startswith("Telemetrie 99")
+                            else telemetry99.summary(r))
         self.after(100, self._poll)
+
+    # ------------------------------------------------------------------ Telemetrie 99
+    def toggle_telemetry(self):
+        """Einstellung merken (einstellungen.json); beim Einschalten sofort alle Setups anpassen."""
+        on = bool(self.tele_var.get())
+        telemetry99.save_settings(dict(enabled=on))
+        if on:
+            self._run_telemetry()
+        else:
+            self.status.set("Telemetrie 99 aus – Setups werden beim Start nicht mehr angepasst.")
+
+    def _run_telemetry(self):
+        def run():
+            try:
+                self._tele_result = telemetry99.apply_all()
+            except Exception as e:
+                self._tele_result = dict(changed=0, ok=0, skipped=0, errors=[("?", str(e))], folder="?")
+        threading.Thread(target=run, daemon=True).start()
 
     # ------------------------------------------------------------------ Laden
     def load(self):
@@ -1047,6 +1516,7 @@ class App(tk.Tk):
     def _loaded(self, val):
         self.df, self.meta = val
         self.cond_user = {}
+        self.excluded = load_excluded(self.meta)
         if self.meta.get("moving") is False:
             messagebox.showinfo("Keine Fahrt", "In dieser Aufnahme hat sich das Auto nicht bewegt.")
             return
@@ -1061,21 +1531,37 @@ class App(tk.Tk):
         default = {sid: m for m, ids in groups.items() for sid in (ids or [])}
         label = {v: k for k, v in CHOICES.items()}
         self.sess_vars = {}
-        hdr = ("Auswerten als", "Session", "Beginn", "Dauer", "Runden", "gültig", "Beste", "Median")
+        self.sess_excl = {}
+        hdr = ("Auswerten als", "Session", "Beginn", "Dauer", "Runden", "gültig", "Beste", "Median", "gestrichen")
         for c, h in enumerate(hdr):
             ttk.Label(self.sess_frame, text=h, font=("Segoe UI", 9, "bold")).grid(row=0, column=c, sticky="w", padx=6)
         for r, s in enumerate(ss, 1):
-            v = tk.StringVar(value=label.get(default.get(s["id"]), "–"))
+            v = tk.StringVar(value=label.get(default.get(s["id"]), "nicht auswerten"))
             self.sess_vars[s["id"]] = v
-            ttk.Combobox(self.sess_frame, textvariable=v, values=list(CHOICES), width=8, state="readonly").grid(row=r, column=0, padx=6, pady=1)
+            ttk.Combobox(self.sess_frame, textvariable=v, values=list(CHOICES), width=15, state="readonly").grid(row=r, column=0, padx=6, pady=1)
             vals = (report.session_label(s), report._clock(s["start"]), report._clock(s["dur"]) + " min",
                     str(s["laps"]), str(s["laps_valid"]), report._lt(s["best"]), report._lt(s["median"]))
             for c, x in enumerate(vals, 1):
                 ttk.Label(self.sess_frame, text=x).grid(row=r, column=c, sticky="w", padx=6)
-        ttk.Button(self.sess_frame, text="Neu auswerten", command=self.run_analysis).grid(
-            row=1, column=len(hdr), rowspan=max(1, len(ss)), padx=16, sticky="n")
+            ev = self.sess_excl[s["id"]] = tk.StringVar()
+            ttk.Label(self.sess_frame, textvariable=ev, foreground="#c62828").grid(row=r, column=len(vals) + 1, sticky="w", padx=6)
+        btns = ttk.Frame(self.sess_frame)
+        btns.grid(row=1, column=len(hdr), rowspan=max(1, len(ss)), padx=16, sticky="n")
+        ttk.Button(btns, text="Neu auswerten", command=self.run_analysis).pack(fill="x")
+        ttk.Button(btns, text="✂ einzelne Runden streichen …", command=lambda: self.nb.select(self.laps_tab)).pack(fill="x", pady=(4, 0))
+        self._show_excl_counts()
         if not ss:
             ttk.Label(self.sess_frame, text="(keine Sessions erkannt)").grid(row=1, column=1, sticky="w")
+
+    def _show_excl_counts(self):
+        """Spalte „gestrichen“ in der Session-Liste: von Hand gestrichene Runden je Session."""
+        info = {l["lap"]: l["session"] for l in (self.meta or {}).get("laps_info") or []}
+        n: dict = {}
+        for lap in self.excluded:
+            if lap in info:
+                n[info[lap]] = n.get(info[lap], 0) + 1
+        for sid, v in getattr(self, "sess_excl", {}).items():
+            v.set(f"{n[sid]} Rd." if n.get(sid) else "")
 
     # ------------------------------------------------------------------ Analyse
     def _groups(self) -> dict | None:
@@ -1099,10 +1585,11 @@ class App(tk.Tk):
         ld = Path(self.ld_var.get().strip().strip('"'))
         df, meta = self.df, self.meta
         over = self._cond_overrides()
+        excl = sorted(self.excluded)
 
         def fn():
             setup = setupio.load(sp) if sp else None
-            evals = pipeline.evaluate(df, meta, groups, setup, over, sp or None)
+            evals = pipeline.evaluate(df, meta, groups, setup, over, sp or None, excl)
             _, html, _ = pipeline.write_report(df, meta, evals, docs_dir() / "ACC-Analyse", ld.stem)
             return evals, setup, html
         self._work(fn, self._analyzed, "Analysiere …")
@@ -1123,9 +1610,14 @@ class App(tk.Tk):
         self._fill_cond()
         self._fill_overview()
         self._fill_laps()
+        self.race_tab.prefill()
+        self.race_tab.refresh_db(self.meta.get("car"), self.meta.get("track"))   # Messungen schreibt der Mitschnitt
         self.compare_tab.own_loaded()
         n = {analysis.MODES.get(m, m): sum(1 for f in e["res"].findings if f.level == "action") for m, e in self.evals.items()}
         self.status.set("Fertig – Empfehlungen: " + ", ".join(f"{k} {v}" for k, v in n.items()) + f".  Report: {self.html}")
+        if getattr(self, "_rerun", False):      # während der Rechnung wurden Runden gestrichen
+            self._rerun = False
+            self.after(10, self.run_analysis)
 
     # ------------------------------------------------------------------ Anzeige
     def _fill_overview(self):
@@ -1188,10 +1680,74 @@ class App(tk.Tk):
             pv = [f"{p[f'p_{w}']:.2f}" if p else "" for w in WHEELS]
             temp = f"{p['tc']:.0f} °C" if p and p["tc"] == p["tc"] else ""
             used = r.session in smode
-            tags = ("best",) if is_best else ("unused",) if not used else () if r.clean else ("invalid",)
+            excl = int(r.lap) in self.excluded
+            tags = ("excl",) if excl else ("best",) if is_best else ("unused",) if not used else () if r.clean else ("invalid",)
             name = (report.session_label(s) + (f" ({analysis.MODES[smode[r.session]]})" if used else "")) if s else "-"
-            self.tree.insert("", "end", values=(name, r.num, r.kind, report._lt(r.lap_s), delta,
-                                                "ja" if r.clean else "nein", *pv, temp), tags=tags)
+            ok = "gestrichen" if excl else "ja" if r.clean else "nein"
+            self.tree.insert("", "end", iid=str(int(r.lap)), values=(name, r.num, r.kind, report._lt(r.lap_s), delta,
+                                                                     ok, *pv, temp), tags=tags)
+        n = len(self.excluded)
+        self.excl_info.set(f"{n} Runde{'' if n == 1 else 'n'} gestrichen" if n else "")
+        keep = [i for i in getattr(self, "_restore_sel", ()) if self.tree.exists(i)]
+        if keep:
+            self.tree.selection_set(keep)
+            self.tree.see(keep[0])
+        self._restore_sel = ()
+
+    # ------------------------------------------------------------------ Runden streichen
+    def _selected_laps(self) -> list[int]:
+        return [int(i) for i in self.tree.selection()]
+
+    def set_excluded(self, on: bool, laps: list[int] | None = None):
+        laps = self._selected_laps() if laps is None else laps
+        if not laps:
+            messagebox.showinfo("Runden", "Erst eine oder mehrere Runden in der Liste markieren (Strg/Shift + Klick).")
+            return
+        before = set(self.excluded)
+        if on:
+            self.excluded |= set(laps)
+        else:
+            self.excluded -= set(laps)
+        if self.excluded != before:
+            self._excluded_changed()
+
+    def _toggle_lap(self, e):
+        iid = self.tree.identify_row(e.y)
+        if iid:
+            self.set_excluded(int(iid) not in self.excluded, [int(iid)])
+
+    def exclude_stint(self):
+        sel = self._selected_laps()
+        if not sel or self.meta is None:
+            messagebox.showinfo("Stint", "Erst eine Runde des Stints markieren.")
+            return
+        laps = set()
+        for lap in sel:
+            laps |= set(stint_of(self.meta.get("laps_info") or [], lap))
+        self.set_excluded(True, sorted(laps))
+
+    def clear_excluded(self):
+        if self.excluded:
+            self.excluded = set()
+            self._excluded_changed()
+
+    def _excluded_changed(self):
+        save_excluded(self.meta, self.excluded)
+        self._show_excl_counts()
+        self._restore_sel = self.tree.selection()
+        for iid in self.tree.get_children():       # sofort sichtbar, die Neuberechnung dauert ein paar Sekunden
+            if int(iid) in self.excluded:
+                self.tree.item(iid, tags=("excl",))
+                self.tree.set(iid, "valid", "gestrichen")
+            elif self.tree.set(iid, "valid") == "gestrichen":
+                self.tree.item(iid, tags=())
+                self.tree.set(iid, "valid", "…")
+        n = len(self.excluded)
+        self.excl_info.set((f"{n} Runde{'' if n == 1 else 'n'} gestrichen" if n else "") + " – rechne neu …")
+        if self.busy:
+            self._rerun = True
+        else:
+            self.run_analysis()
 
     # ------------------------------------------------------------------ Live-Auswertung (ohne MoTeC)
     def _poll_live(self):
@@ -1219,6 +1775,29 @@ class App(tk.Tk):
             v.set(mon.counts_text(*k))
         kind, sev = mon.active(time.time())
         tab.bal_now.set("" if not kind else f"{'▼ UNTERSTEUERN' if kind == 'us' else '▲ ÜBERSTEUERN'} {mon.value:+.1f}°")
+        tr = lg.traffic
+        now = time.time()
+        live = lg.state.startswith("●")
+        tab.tr_now.set(tr.status_text() if live else "")
+        flash = tr.flashing(now) and int(now * 4) % 2 == 0
+        tab.tr_label.configure(background="#ffcdd2" if flash else tab._tr_bg,
+                               foreground="#c62828" if tr.flashing(now) else "#333")
+        tab.tr_last.set(("Zuletzt: " + " · ".join(tr.events[-3:])) if tr.events else "")
+        gm = lg.grip
+        tab.gr_counts.set((gm.counts_text() if gm.calibrated else "lerne den Radumfang (ein Stück geradeaus fahren) …")
+                          if live else "")
+        tab.gr_last.set(("Zuletzt: " + " · ".join(gm.events[-3:])) if gm.events else "")
+        fu = lg.fuel                     # Sprit-Datenbank: nach jeder gemessenen Runde Liste im Rennrechner auffrischen
+        if fu.error:
+            self.live_status.set(lg.state + f"  ·  Sprit-Datenbank: Fehler ({fu.error})")
+        elif live and fu.key:
+            n = len(fu.used)
+            self.live_status.set(lg.state + (f"  ·  Sprit: {n} Runde{'' if n == 1 else 'n'} gemessen"
+                                             + (" (ab 2 in der Datenbank)" if n < fueldb.MIN_LAPS else "")))
+        if (id(lg), fu.saved) != getattr(self, "_fuel_seen", None):
+            self._fuel_seen = (id(lg), fu.saved)
+            if fu.last:
+                self.race_tab.refresh_db(*fu.last)
         rec = lg.recorder
         if self.live_tab.auto_var.get() and not self.live_busy and rec.laps_done >= 2 and (rec.key, rec.laps_done) != self.live_seen:
             self.run_live()
@@ -1269,6 +1848,8 @@ class App(tk.Tk):
         tab.mode = mode
         tab.fill(e["res"], e["plan"], e["cond"], evals=ev, setup=setup)
         tab.btn_report.state(["!disabled"])
+        self.race_tab.prefill()
+        self.race_tab.refresh_db(meta.get("car"), meta.get("track"))
         s = meta["sessions"][0]
         txt = (f"Stand {time.strftime('%H:%M:%S')}: {meta['car']} @ {meta['track']} · {s['type']} · "
                f"{s['laps']} Runden, {s['laps_valid']} gültig, Beste {report._lt(s['best'])} · ausgewertet als {analysis.MODES[mode]}")
@@ -1281,6 +1862,29 @@ class App(tk.Tk):
         if self.logger is not None:
             self.logger.monitor.s.update(s)
 
+    def apply_traffic_settings(self):
+        s = dict(livetraffic.load_settings(), **self.live_tab.traffic_settings())
+        livetraffic.save_settings(s)
+        if self.logger is not None:
+            self.logger.traffic.s.update(s)
+        self._speaker_follow()
+
+    def test_traffic(self):
+        tr = self.logger.traffic if self.logger is not None else livetraffic.TrafficMonitor(livetraffic.load_settings())
+        tr.s.update(self.live_tab.traffic_settings())
+        if tr.s.get("voice"):
+            livetraffic.SPEAKER.start()        # Knopf im Fenster gedrückt -> Starten ist hier unkritisch
+        tr.notify()
+
+    def apply_grip_settings(self):
+        s = dict(livegrip.load_settings(), **self.live_tab.grip_settings())
+        livegrip.save_settings(s)
+        if self.logger is not None:
+            self.logger.grip.s.update(s)
+
+    def test_grip(self, kind: str):
+        threading.Thread(target=livegrip._play, args=(kind,), daemon=True).start()
+
     def test_beep(self, kind: str):
         mon = self.logger.monitor if self.logger is not None else livebalance.BalanceMonitor(livebalance.load_settings())
         mon.test_beep(kind)
@@ -1288,6 +1892,7 @@ class App(tk.Tk):
     def reset_balance(self):
         if self.logger is not None:
             self.logger.monitor.reset_counts()
+            self.logger.grip.reset_counts()
 
     def open_live_report(self):
         if self.live_html and self.live_html.exists():
