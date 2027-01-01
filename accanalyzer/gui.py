@@ -17,11 +17,11 @@ from pathlib import Path
 import numpy as np
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
-from tkinter.scrolledtext import ScrolledText
 
-from . import (analysis, compare, fueldb, livebalance, livegrip, livelog, livesession, livetraffic, pipeline, report,
-               setupio, telemetry99)
+from . import (analysis, compare, fueldb, livebalance, livefocus, livegrip, livelog, livesession, livetraffic, pipeline,
+               report, setupio, telemetry99)
 from . import knowledge as K
+from . import gui_dash, theme
 from .livelog import docs_dir
 from .schema import WHEELS
 
@@ -61,6 +61,29 @@ def setup_folder(meta: dict | None) -> Path:
     return car
 
 
+def gui_settings() -> dict:
+    import json
+    try:
+        return dict(json.loads(livebalance.settings_path().read_text(encoding="utf-8")).get("gui", {}))
+    except (OSError, ValueError, AttributeError, TypeError):
+        return {}
+
+
+def save_gui_settings(**kw):
+    import json
+    p = livebalance.settings_path()
+    try:
+        data = json.loads(p.read_text(encoding="utf-8")) if p.exists() else {}
+    except (OSError, ValueError):
+        data = {}
+    data["gui"] = dict(data.get("gui") or {}, **kw)
+    try:
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    except OSError:
+        pass
+
+
 class ModeTab(ttk.Frame):
     """Ein Reiter je Auswertung (Rennen/Quali): Empfehlungen oben, Setup-Änderungen + Speichern unten."""
 
@@ -74,12 +97,16 @@ class ModeTab(ttk.Frame):
         self.evals = self.setup = None
         self.change_vars: list[tuple[tk.BooleanVar, dict]] = []
         self._header()
-        pw = ttk.PanedWindow(self, orient="vertical")
+        pw = self.pw = ttk.PanedWindow(self, orient="vertical")
         pw.pack(fill="both", expand=True)
         self.txt = _text(pw)
         pw.add(self.txt, weight=3)
         self.setup_box = ttk.LabelFrame(pw, text=f"Setup-Datei {analysis.MODES.get(mode, '')}")
         pw.add(self.setup_box, weight=2)
+        # Speichern-Knöpfe fest unten, nur die Liste der Änderungen rollt -> auch bei 1920×1080 immer erreichbar
+        self.setup_btns = ttk.Frame(self.setup_box)
+        self.setup_btns.pack(side="bottom", fill="x", padx=8, pady=(0, 4))
+        self.setup_inner = scroll_area(self.setup_box)
 
     def _header(self):
         pass
@@ -157,11 +184,15 @@ class ModeTab(ttk.Frame):
                 t.insert("end", f"   • {a}\n", "dim")
         t.configure(state="disabled")
 
-    def _fill_setup(self, plan):
-        box = self.setup_box
-        for w in box.winfo_children():
-            w.destroy()
+    def _clear_setup(self) -> ttk.Frame:
+        for f in (self.setup_inner, self.setup_btns):
+            for w in f.winfo_children():
+                w.destroy()
         self.change_vars = []
+        return self.setup_inner
+
+    def _fill_setup(self, plan):
+        box = self._clear_setup()
         if plan is None:
             ttk.Label(box, text=self.NO_SETUP, wraplength=950, justify="left").pack(anchor="w", padx=10, pady=8)
             return
@@ -175,24 +206,26 @@ class ModeTab(ttk.Frame):
             self.change_vars.append((v, it))
             ttk.Checkbutton(inner, text=it["text"], variable=v).pack(anchor="w")
         for n in plan["notes"]:
-            ttk.Label(inner, text=n, foreground="#555", wraplength=950, justify="left").pack(anchor="w", pady=(2, 0))
+            ttk.Label(inner, text=n, foreground=theme.DIM, wraplength=950, justify="left").pack(anchor="w", pady=(2, 0))
         if plan["applied"]:
             ttk.Label(inner, text="Enthaltene Pakete: " + ", ".join(f"{f.title} → {K.FIXES[f.fix]['name']}" for f in plan["applied"]),
-                      wraplength=950, foreground="#444").pack(anchor="w")
+                      wraplength=950, foreground=theme.DIM).pack(anchor="w")
         for f in plan["skipped"]:
-            ttk.Label(inner, text=f"Nicht übernommen (erst die ersten Änderungen testen): {f.title}", foreground="#777").pack(anchor="w")
-        ttk.Label(inner, text="Export – je Variante eine Datei, Name = Luft °C _ Asphalt °C _ Liter:",
-                  font=("Segoe UI", 9, "bold")).pack(anchor="w", pady=(8, 2))
+            ttk.Label(inner, text=f"Nicht übernommen (erst die ersten Änderungen testen): {f.title}", foreground=theme.DIM).pack(anchor="w")
+        btns = self.setup_btns
+        ttk.Separator(btns).pack(fill="x", pady=(2, 2))
+        ttk.Label(btns, text="Export – je Variante eine Datei (mit den oben angehakten Änderungen), "
+                             "Name = Luft °C _ Asphalt °C _ Liter:", font=("Segoe UI", 9, "bold")).pack(anchor="w", pady=(0, 2))
         names = pipeline.variant_names(self.evals, self.app.setup_var.get().strip().strip('"'))
         for v in plan["variants"]:
-            row = ttk.Frame(inner)
+            row = ttk.Frame(btns)
             row.pack(anchor="w", fill="x", pady=2)
             ttk.Button(row, text=f"💾 {v['label']} speichern …", width=30,
                        command=lambda k=v["key"], n=names.get(v["key"]): self.save(k, n)).pack(side="left")
-            ttk.Label(row, text=f"  {names.get(v['key'], '')}  –  {v['txt']}", foreground="#444",
+            ttk.Label(row, text=f"  {names.get(v['key'], '')}  –  {v['txt']}", foreground=theme.DIM,
                       wraplength=760, justify="left").pack(side="left")
-        ttk.Label(inner, text="Standardordner: neben deinem Setup (ACC zeigt die Datei dann direkt an). Original bleibt unverändert.",
-                  foreground="#777").pack(anchor="w", pady=(4, 0))
+        ttk.Label(btns, text="Standardordner: neben deinem Setup (ACC zeigt die Datei dann direkt an). Original bleibt unverändert.",
+                  foreground=theme.DIM).pack(anchor="w", pady=(2, 0))
 
     def save(self, key: str, name: str | None):
         sel = pipeline.variant_items(self.plan, key, [it for v, it in self.change_vars if v.get()])
@@ -258,52 +291,243 @@ class LiveTab(ModeTab):
 
     def _header(self):
         bar = ttk.Frame(self)
-        bar.pack(fill="x", padx=4, pady=(4, 2))
+        bar.pack(fill="x", padx=8, pady=(8, 2))
         self.info = tk.StringVar(value="")
         self.mode_var = tk.StringVar(value="automatisch")
         self.auto_var = tk.BooleanVar(value=True)
-        ttk.Button(bar, text="Jetzt auswerten", command=lambda: self.app.run_live(manual=True)).pack(side="left")
-        ttk.Checkbutton(bar, text="nach jeder Runde automatisch", variable=self.auto_var).pack(side="left", padx=10)
+        ttk.Button(bar, text="▶ Jetzt auswerten", style="Accent.TButton",
+                   command=lambda: self.app.run_live(manual=True)).pack(side="left")
+        ttk.Checkbutton(bar, text="nach jeder Runde automatisch", variable=self.auto_var).pack(side="left", padx=12)
         ttk.Label(bar, text="Auswerten als:").pack(side="left")
         ttk.Combobox(bar, textvariable=self.mode_var, values=list(self.MODE_CHOICES), width=12, state="readonly").pack(side="left", padx=4)
         self.btn_report = ttk.Button(bar, text="Report öffnen", state="disabled", command=self.app.open_live_report)
         self.btn_report.pack(side="right")
-        ttk.Label(self, textvariable=self.info, foreground="#0a6", wraplength=1050, justify="left").pack(anchor="w", padx=8)
-        self._traffic_box()
-        self._balance_box()
-        self._grip_box()
 
-    def _traffic_box(self):
+        srow = ttk.Frame(self)                       # mit welchem Setup du fährst (für die Speichern-Knöpfe)
+        srow.pack(fill="x", padx=8, pady=(4, 2))
+        ttk.Label(srow, text="Gefahrenes Setup:", style="Bold.TLabel").pack(side="left")
+        self.setup_name = tk.StringVar()
+        ttk.Label(srow, textvariable=self.setup_name).pack(side="left", padx=6)
+        ttk.Button(srow, text="Wählen …", command=self.app.pick_setup).pack(side="left", padx=(6, 2))
+        ttk.Button(srow, text="✕", width=3, command=self.app.clear_setup).pack(side="left")
+        self.app.setup_var.trace_add("write", lambda *_: self._show_setup_name())
+        self._show_setup_name()
+
+        self.info_lbl = ttk.Label(self, textvariable=self.info, style="Good.TLabel", wraplength=1100, justify="left")
+        self.info_lbl.pack(anchor="w", padx=10, pady=(2, 0))
+        self._status_box()
+
+    def _show_setup_name(self):
+        p = self.app.setup_var.get().strip().strip('"')
+        self.setup_name.set(Path(p).name if p else "– keins gewählt (zum Speichern nötig) –")
+
+    def _status_box(self):
+        """Was die Live-Überwachung gerade sieht. Einstellen und Töne testen: Reiter „⚙ Einstellungen“."""
+        box = ttk.LabelFrame(self, text="Während der Fahrt")
+        box.pack(fill="x", padx=8, pady=(6, 4))
+        self.bal_vars = {}
+        ttk.Label(box, text="Balance", style="Bold.TLabel").grid(row=0, column=0, sticky="w", padx=(2, 10))
+        col = 1
+        for kind in ("us", "os"):
+            for spd, sname in (("slow", "langsam"), ("fast", "schnell")):
+                ttk.Label(box, text=f"{'US' if kind == 'us' else 'OS'} {sname}").grid(row=0, column=col, sticky="e", padx=(8, 3))
+                v = tk.StringVar(value="0 / 0 / 0")
+                self.bal_vars[(spd, kind)] = v
+                ttk.Label(box, textvariable=v, width=10, foreground=theme.BLUE if kind == "us" else theme.BAD,
+                          font=("Consolas", 10, "bold")).grid(row=0, column=col + 1, sticky="w")
+                col += 2
+        self.bal_now = tk.StringVar(value="")
+        ttk.Label(box, textvariable=self.bal_now, style="Bold.TLabel", width=22).grid(row=0, column=col, padx=8, sticky="w")
+        ttk.Button(box, text="Zähler zurücksetzen", command=self.app.reset_balance).grid(row=0, column=col + 1, sticky="e")
+        ttk.Label(box, text="(Bremsen / Rollen / Gas)", style="Dim.TLabel").grid(row=1, column=1, columnspan=8, sticky="w", padx=8)
+
+        ttk.Label(box, text="Verkehr", style="Bold.TLabel").grid(row=2, column=0, sticky="w", padx=(2, 10), pady=(4, 0))
+        self.tr_now = tk.StringVar(value="–  (erscheint während der Fahrt)")
+        self.tr_label = tk.Label(box, textvariable=self.tr_now, font=("Segoe UI", 10, "bold"), anchor="w", padx=6,
+                                 bg=theme.BG, fg=theme.TEXT)
+        self.tr_label.grid(row=2, column=1, columnspan=8, sticky="ew", pady=(4, 0))
+        self._tr_bg = theme.BG
+        self.tr_last = tk.StringVar(value="")
+        ttk.Label(box, textvariable=self.tr_last, style="Dim.TLabel").grid(row=2, column=9, columnspan=3, sticky="w", pady=(4, 0))
+
+        ttk.Label(box, text="Räder", style="Bold.TLabel").grid(row=3, column=0, sticky="w", padx=(2, 10), pady=(4, 0))
+        self.gr_counts = tk.StringVar(value="–  (erscheint während der Fahrt)")
+        ttk.Label(box, textvariable=self.gr_counts).grid(row=3, column=1, columnspan=8, sticky="w", padx=6, pady=(4, 0))
+        self.gr_last = tk.StringVar(value="")
+        ttk.Label(box, textvariable=self.gr_last, style="Dim.TLabel").grid(row=3, column=9, columnspan=3, sticky="w", pady=(4, 0))
+        box.columnconfigure(11, weight=1)
+        self.fo_last = tk.StringVar(value="")
+        self.fo_lbl = ttk.Label(box, textvariable=self.fo_last, style="Bad.TLabel")   # nur sichtbar, wenn etwas war
+        self.status_box = box
+
+    def set_focus_text(self, text: str):
+        if text != self.fo_last.get():
+            self.fo_last.set(text)
+            if text:
+                self.fo_lbl.grid(row=4, column=0, columnspan=12, sticky="w", pady=(4, 0))
+            else:
+                self.fo_lbl.grid_forget()
+
+    def _fill_setup(self, plan):
+        if plan is not None:
+            return super()._fill_setup(plan)
+        box = self._clear_setup()
+        inner = ttk.Frame(box)
+        inner.pack(fill="both", expand=True, padx=10, pady=8)
+        ttk.Label(inner, text=self.NO_SETUP, wraplength=950, justify="left").pack(anchor="w")
+        row = ttk.Frame(inner)
+        row.pack(anchor="w", pady=(8, 0))
+        ttk.Button(row, text="📂 Setup-Datei wählen …", command=self.app.pick_setup).pack(side="left")
+        newest = newest_setup(self.app.live_meta)
+        if newest is not None:
+            when = time.strftime("%d.%m. %H:%M", time.localtime(newest.stat().st_mtime))
+            ttk.Button(row, text=f"Neuestes Setup verwenden: {newest.name} ({when})",
+                       command=lambda: self.app.use_setup(str(newest))).pack(side="left", padx=8)
+
+    def show_intro(self):
+        t = self.txt
+        t.configure(state="normal")
+        t.delete("1.0", "end")
+        t.insert("end", "Live-Auswertung – ohne MoTeC-File\n", "h")
+        t.insert("end", "Lass dieses Fenster offen, während du in ACC fährst. Ab der 2. abgeschlossenen Runde erscheinen hier nach "
+                        "jeder Runde Reifendrücke, Temperaturen, Unter-/Übersteuern je Kurve und die Setup-Vorschläge – schon "
+                        "während der Session.\n\n")
+        t.insert("end", "Neue Strecke, noch kein Setup?\n", "b")
+        t.insert("end", "1. In ACC das Preset „Aggressive“ laden und 3–5 saubere Runden am Stück fahren.\n"
+                        "2. Hier die Empfehlungen ansehen (die 1. Runde nach der Box zählt beim Druck nicht – Reifen noch kalt).\n"
+                        "3. Das Preset in ACC im Setup-Menü unter eigenem Namen speichern und oben bei „Gefahrenes Setup“ wählen – "
+                        "dann unten das angepasste Setup speichern, in ACC laden und weiterfahren.\n\n")
+        t.insert("end", "Wo ist was?\n", "b")
+        t.insert("end", "🏁 Renn-Anzeige: große, farbige Werte für die Fahrt (auch als eigenes Fenster für einen zweiten "
+                        "Bildschirm).  ⚙ Einstellungen: Töne, Sprachansage, Fokus-Wächter, Live-Mitschnitt.  Oben im Kasten "
+                        "„Während der Fahrt“ siehst du, was die Überwachung gerade erkennt.\n\n")
+        t.insert("end", "Live misst ACC zusätzlich den Schräglauf jedes Rads – damit ist Unter-/Übersteuern genauer als aus dem "
+                        "MoTeC-File. Die Daten der laufenden Session bleiben nur im Speicher; bei einer neuen Session beginnt die "
+                        "Live-Auswertung von vorn.\n", "dim")
+        t.configure(state="disabled")
+        self._fill_setup(None)
+
+
+class SettingsTab(ttk.Frame):
+    """Alle Schalter an einem Ort: Live-Mitschnitt, Fokus-Wächter, Telemetrie 99 und die Töne/Ansagen während der Fahrt."""
+
+    def __init__(self, master, app: "App"):
+        super().__init__(master)
+        self.app = app
+        body = scroll_area(self)
+        body.configure(padding=(12, 8))
+        self._general(body)
+        self._traffic_box(body)
+        self._balance_box(body)
+        self._grip_box(body)
+        ttk.Label(body, text="Alle Einstellungen werden sofort in  Dokumente\\ACC-Analyse\\einstellungen.json  gespeichert.",
+                  style="Dim.TLabel").pack(anchor="w", pady=(6, 0))
+
+    @staticmethod
+    def _hint(box, text, row, cols=12):
+        # über alle Spalten bis zur leeren Spalte 40, die den Rest der Breite bekommt -> keine Lücken zwischen den Feldern
+        ttk.Label(box, text=text, style="Dim.TLabel", wraplength=1050, justify="left").grid(
+            row=row, column=0, columnspan=41, sticky="w", padx=4, pady=(4, 0))
+        box.columnconfigure(40, weight=1)
+
+    def _general(self, parent):
+        box = ttk.LabelFrame(parent, text="Allgemein")
+        box.pack(fill="x", pady=(0, 8))
+        app = self.app
+        ttk.Checkbutton(box, text="Live-Mitschnitt – liest ACC, solange dieses Fenster offen ist (Grundlage für alles Live)",
+                        variable=app.live_var, command=app.toggle_live).grid(row=0, column=0, sticky="w", pady=2)
+        self.fo_on = tk.BooleanVar(value=bool(livefocus.load_settings()["enabled"]))
+        ttk.Checkbutton(box, text="Fokus-Wächter – holt ACC sofort zurück, wenn ihm während der Fahrt ein anderes Fenster "
+                                  "den Fokus nimmt", variable=self.fo_on, command=app.apply_focus_settings).grid(
+            row=1, column=0, sticky="w", pady=2)
+        ttk.Button(box, text="Fokus-Protokoll öffnen", command=app.open_focus_log).grid(row=1, column=1, padx=8, sticky="w")
+        ttk.Checkbutton(box, text="Telemetrie 99 – beim Programmstart in allen ACC-Setups die Telemetrie-Runden auf 99 setzen",
+                        variable=app.tele_var, command=app.toggle_telemetry).grid(row=2, column=0, sticky="w", pady=2)
+        look = ttk.Frame(box)
+        look.grid(row=4, column=0, columnspan=2, sticky="w", pady=(8, 2))
+        ttk.Label(look, text="Darstellung:", style="Bold.TLabel").pack(side="left", padx=(0, 10))
+        self.theme_var = tk.StringVar(value=theme.mode)
+        for key, name in (("light", "☀ Hell"), ("dark", "🌙 Dunkel")):
+            ttk.Radiobutton(look, text=name, value=key, variable=self.theme_var,
+                            command=lambda: app.set_theme(self.theme_var.get())).pack(side="left", padx=(0, 14))
+        self._hint(box, "Der Fokus-Wächter greift nur über 20 km/h und außerhalb der Boxengasse ein – in der Box oder im "
+                        "Pausenmenü kannst du frei in andere Programme wechseln.", 3, 2)
+
+    def _traffic_box(self, parent):
         """Meldung, wenn ein schnelleres Auto von hinten auf X Sekunden herankommt."""
-        box = ttk.LabelFrame(self, text="Verkehr von hinten – Meldung, wenn ein schnelleres Auto herankommt")
-        box.pack(fill="x", padx=4, pady=(2, 2))
+        box = ttk.LabelFrame(parent, text="Verkehr von hinten")
+        box.pack(fill="x", pady=(0, 8))
         st = livetraffic.load_settings()
+        app = self.app
         self.tr_on = tk.BooleanVar(value=bool(st["enabled"]))
         self.tr_gap = tk.StringVar(value=f"{st['gap_s']:g}")
         self.tr_sound = tk.BooleanVar(value=bool(st["sound"]))
         self.tr_voice = tk.BooleanVar(value=bool(st["voice"]))
-        ttk.Checkbutton(box, text="an", variable=self.tr_on, command=self.app.apply_traffic_settings).grid(row=0, column=0, padx=(8, 4))
-        ttk.Label(box, text="melden ab").grid(row=0, column=1, sticky="e")
-        e = ttk.Entry(box, textvariable=self.tr_gap, width=4)
-        e.grid(row=0, column=2, padx=2)
-        self.tr_gap.trace_add("write", lambda *_: self.app.apply_traffic_settings())
-        ttk.Label(box, text="s Abstand").grid(row=0, column=3, sticky="w")
-        ttk.Checkbutton(box, text="Ton", variable=self.tr_sound, command=self.app.apply_traffic_settings).grid(row=0, column=4, padx=(12, 2))
-        ttk.Checkbutton(box, text="Sprachansage", variable=self.tr_voice, command=self.app.apply_traffic_settings).grid(row=0, column=5, padx=2)
-        ttk.Button(box, text="Testen", command=self.app.test_traffic).grid(row=0, column=6, padx=8)
-        self.tr_now = tk.StringVar(value="")
-        self.tr_label = tk.Label(box, textvariable=self.tr_now, font=("Segoe UI", 11, "bold"), anchor="w", padx=6)
-        self.tr_label.grid(row=0, column=7, sticky="ew", padx=6)
         self.tr_quiet = tk.StringVar(value=str(int(st.get("race_quiet_laps", 3))))
-        ttk.Label(box, text="Rennstart: erste").grid(row=1, column=0, columnspan=2, sticky="e", pady=(2, 0))
-        ttk.Entry(box, textvariable=self.tr_quiet, width=4).grid(row=1, column=2, padx=2, pady=(2, 0))
-        self.tr_quiet.trace_add("write", lambda *_: self.app.apply_traffic_settings())
-        ttk.Label(box, text="Runden keine Meldung (0 = immer melden)").grid(row=1, column=3, columnspan=5, sticky="w",
-                                                                         pady=(2, 0))
-        self.tr_last = tk.StringVar(value="")
-        ttk.Label(box, textvariable=self.tr_last, foreground="#666").grid(row=2, column=0, columnspan=8, sticky="w", padx=8)
-        box.columnconfigure(7, weight=1)
-        self._tr_bg = self.tr_label.cget("background")
+        ttk.Checkbutton(box, text="an", variable=self.tr_on, command=app.apply_traffic_settings).grid(row=0, column=0, sticky="w")
+        ttk.Label(box, text="melden ab").grid(row=0, column=1, sticky="e", padx=(12, 2))
+        ttk.Entry(box, textvariable=self.tr_gap, width=5).grid(row=0, column=2)
+        ttk.Label(box, text="s Abstand").grid(row=0, column=3, sticky="w", padx=(2, 12))
+        ttk.Checkbutton(box, text="Ton", variable=self.tr_sound, command=app.apply_traffic_settings).grid(row=0, column=4, padx=4)
+        ttk.Checkbutton(box, text="Sprachansage", variable=self.tr_voice, command=app.apply_traffic_settings).grid(row=0, column=5, padx=4)
+        ttk.Button(box, text="🔊 Testen", command=app.test_traffic).grid(row=0, column=6, padx=12)
+        ttk.Label(box, text="Im Rennen die ersten").grid(row=1, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        ttk.Entry(box, textvariable=self.tr_quiet, width=5).grid(row=1, column=2, pady=(6, 0))
+        ttk.Label(box, text="Runden keine Meldung (Startgetümmel; 0 = immer melden)").grid(row=1, column=3, columnspan=5,
+                                                                                          sticky="w", padx=2, pady=(6, 0))
+        for v in (self.tr_gap, self.tr_quiet):
+            v.trace_add("write", lambda *_: app.apply_traffic_settings())
+        self._hint(box, "Kommt ein schnelleres Auto auf den eingestellten Abstand heran, piept es dreimal steigend und eine Stimme "
+                        "sagt „Achtung, schnelleres Auto hinter dir“. Die erste Runde lernt das Tool die Strecke.", 2)
+
+    def _balance_box(self, parent):
+        """Echtzeit Unter-/Übersteuern mit Ton (wie bei ACC Race Engineer)."""
+        box = ttk.LabelFrame(parent, text="Unter-/Übersteuern in Echtzeit")
+        box.pack(fill="x", pady=(0, 8))
+        st = livebalance.load_settings()
+        app = self.app
+        self.sound_var = tk.BooleanVar(value=bool(st["sound"]))
+        ttk.Checkbutton(box, text="Ton", variable=self.sound_var, command=app.apply_balance_settings).grid(row=0, column=0, sticky="w")
+        self.set_vars = {}
+        col = 1
+        for key, lab in (("us_deg", "US-Schwelle °"), ("os_deg", "OS-Schwelle °"), ("slow_kmh", "langsam unter km/h")):
+            ttk.Label(box, text=lab).grid(row=0, column=col, sticky="e", padx=(14, 3))
+            v = tk.StringVar(value=f"{st[key]:g}")
+            v.trace_add("write", lambda *_: app.apply_balance_settings())
+            self.set_vars[key] = v
+            ttk.Entry(box, textvariable=v, width=5).grid(row=0, column=col + 1, sticky="w")
+            col += 2
+        ttk.Button(box, text="🔊 Ton US", command=lambda: app.test_beep("us")).grid(row=0, column=col, padx=(14, 2))
+        ttk.Button(box, text="🔊 Ton OS", command=lambda: app.test_beep("os")).grid(row=0, column=col + 1, padx=2)
+        self._hint(box, "Tief = Untersteuern, hoch = Übersteuern; je stärker, desto schneller die Töne. Schwelle = Schräglauf "
+                        "vorne − hinten in Grad (kleiner = empfindlicher). Die Zähler stehen im Reiter „🔴 Live-Setup“.", 1)
+
+    def _grip_box(self, parent):
+        """Ton bei blockierenden / durchdrehenden Rädern und bei TC/ABS im Dauereinsatz."""
+        box = ttk.LabelFrame(parent, text="Räder blockieren / drehen durch, TC/ABS im Dauereinsatz")
+        box.pack(fill="x", pady=(0, 8))
+        st = livegrip.load_settings()
+        self.gr_vars = {k: tk.BooleanVar(value=bool(st[k])) for k in ("lock", "spin", "tc_long", "abs_long", "sound")}
+        self.gr_secs = {k: tk.StringVar(value=f"{st[k]:g}") for k in ("tc_long_s", "abs_long_s")}
+        apply = self.app.apply_grip_settings
+        col = 0
+        for key, lab, sec in (("lock", "Blockieren", None), ("spin", "Wheelspin", None),
+                              ("tc_long", "TC länger als", "tc_long_s"), ("abs_long", "ABS länger als", "abs_long_s")):
+            ttk.Checkbutton(box, text=lab, variable=self.gr_vars[key], command=apply).grid(row=0, column=col, padx=(0, 4), sticky="w")
+            col += 1
+            if sec:
+                ttk.Entry(box, textvariable=self.gr_secs[sec], width=4).grid(row=0, column=col, sticky="w")
+                self.gr_secs[sec].trace_add("write", lambda *_: apply())
+                ttk.Label(box, text="s").grid(row=0, column=col + 1, sticky="w", padx=(2, 12))
+                col += 2
+        ttk.Checkbutton(box, text="Ton", variable=self.gr_vars["sound"], command=apply).grid(row=0, column=col, padx=(8, 4))
+        btns = ttk.Frame(box)
+        btns.grid(row=1, column=0, columnspan=41, sticky="w", pady=(6, 0))
+        for kind, lab in (("lock", "Blockieren"), ("spin", "Wheelspin"), ("tc", "TC/ABS lang")):
+            ttk.Button(btns, text=f"🔊 {lab}", command=lambda k=kind: self.app.test_grip(k)).pack(side="left", padx=(0, 4))
+        self._hint(box, "Blockieren = zwei tiefe Brummtöne, Wheelspin = drei schnelle hohe Töne, TC/ABS lang = ein langer Ton. "
+                        "Normales kurzes ABS-/TC-Regeln piept bewusst nicht. Die ersten Sekunden auf der Geraden lernt das Tool "
+                        "den Radumfang. Wo genau es passiert, steht nach der Runde in „Balance je Kurve“.", 2)
 
     def traffic_settings(self) -> dict:
         out = dict(enabled=bool(self.tr_on.get()), sound=bool(self.tr_sound.get()), voice=bool(self.tr_voice.get()))
@@ -320,74 +544,6 @@ class LiveTab(ModeTab):
         except ValueError:
             pass
         return out
-
-    def _balance_box(self):
-        """Echtzeit Unter-/Übersteuern mit Ton (wie bei ACC Race Engineer)."""
-        box = ttk.LabelFrame(self, text="Unter-/Übersteuern in Echtzeit – Zähler je Bremsen / Rollen / Gas")
-        box.pack(fill="x", padx=4, pady=(2, 4))
-        st = livebalance.load_settings()
-        self.bal_vars = {}
-        for r, (kind, name) in enumerate((("us", "Untersteuern"), ("os", "Übersteuern"))):
-            for c, (spd, sname) in enumerate((("slow", "langsam"), ("fast", "schnell"))):
-                ttk.Label(box, text=f"{sname} {'US' if kind == 'us' else 'OS'}:").grid(row=r, column=2 * c, sticky="e", padx=(8, 2))
-                v = tk.StringVar(value="0 / 0 / 0")
-                self.bal_vars[(spd, kind)] = v
-                ttk.Label(box, textvariable=v, width=12, foreground="#1c5fd1" if kind == "us" else "#c62828",
-                          font=("Consolas", 10, "bold")).grid(row=r, column=2 * c + 1, sticky="w")
-        self.bal_now = tk.StringVar(value="")
-        ttk.Label(box, textvariable=self.bal_now, width=26, font=("Segoe UI", 10, "bold")).grid(row=0, column=4, rowspan=2, padx=10)
-        self.set_vars = {}
-        col = 5
-        for key, lab, w in (("us_deg", "US-Schwelle °", 5), ("os_deg", "OS-Schwelle °", 5), ("slow_kmh", "langsam unter km/h", 5)):
-            ttk.Label(box, text=lab).grid(row=0, column=col, sticky="e", padx=(8, 2))
-            v = tk.StringVar(value=f"{st[key]:g}")
-            v.trace_add("write", lambda *_: self.app.apply_balance_settings())
-            self.set_vars[key] = v
-            ttk.Entry(box, textvariable=v, width=w).grid(row=0, column=col + 1, sticky="w")
-            col += 2
-        self.sound_var = tk.BooleanVar(value=bool(st["sound"]))
-        ttk.Checkbutton(box, text="Ton", variable=self.sound_var, command=self.app.apply_balance_settings).grid(row=1, column=5, sticky="w", padx=8)
-        btns = ttk.Frame(box)
-        btns.grid(row=1, column=6, columnspan=5, sticky="w")
-        ttk.Button(btns, text="Ton US testen", command=lambda: self.app.test_beep("us")).pack(side="left", padx=2)
-        ttk.Button(btns, text="Ton OS testen", command=lambda: self.app.test_beep("os")).pack(side="left", padx=2)
-        ttk.Button(btns, text="Zähler zurücksetzen", command=self.app.reset_balance).pack(side="left", padx=2)
-        ttk.Label(box, text="Tief = Untersteuern, hoch = Übersteuern; je stärker, desto schneller die Töne. Schwelle = Schräglauf vorne − hinten in Grad "
-                            "(kleiner = empfindlicher). Zähler: Bremsen / Rollen / Gas, langsam/schnell nach der km/h-Grenze.",
-                  foreground="#666", wraplength=1050).grid(row=2, column=0, columnspan=12, sticky="w", padx=8, pady=(2, 0))
-
-    def _grip_box(self):
-        """Ton bei blockierenden / durchdrehenden Rädern und bei TC/ABS im Dauereinsatz."""
-        box = ttk.LabelFrame(self, text="Räder blockieren / drehen durch, TC/ABS im Dauereinsatz – Ton nur bei echten Ausreißern")
-        box.pack(fill="x", padx=4, pady=(0, 4))
-        st = livegrip.load_settings()
-        self.gr_vars = {k: tk.BooleanVar(value=bool(st[k])) for k in ("lock", "spin", "tc_long", "abs_long", "sound")}
-        self.gr_secs = {k: tk.StringVar(value=f"{st[k]:g}") for k in ("tc_long_s", "abs_long_s")}
-        apply = self.app.apply_grip_settings
-        col = 0
-        for key, lab, sec in (("lock", "Blockieren", None), ("spin", "Wheelspin", None),
-                              ("tc_long", "TC länger als", "tc_long_s"), ("abs_long", "ABS länger als", "abs_long_s")):
-            ttk.Checkbutton(box, text=lab, variable=self.gr_vars[key], command=apply).grid(row=0, column=col, padx=(8, 2), sticky="w")
-            col += 1
-            if sec:
-                ttk.Entry(box, textvariable=self.gr_secs[sec], width=4).grid(row=0, column=col, sticky="w")
-                self.gr_secs[sec].trace_add("write", lambda *_: apply())
-                ttk.Label(box, text="s").grid(row=0, column=col + 1, sticky="w", padx=(1, 6))
-                col += 2
-        ttk.Checkbutton(box, text="Ton", variable=self.gr_vars["sound"], command=apply).grid(row=0, column=col, padx=(12, 2))
-        btns = ttk.Frame(box)
-        btns.grid(row=0, column=col + 1, sticky="w", padx=6)
-        ttk.Label(btns, text="Testen:").pack(side="left")
-        for kind, lab in (("lock", "Blockieren"), ("spin", "Wheelspin"), ("tc", "TC/ABS")):
-            ttk.Button(btns, text=lab, width=10, command=lambda k=kind: self.app.test_grip(k)).pack(side="left", padx=1)
-        self.gr_counts = tk.StringVar(value="")
-        ttk.Label(box, textvariable=self.gr_counts, font=("Segoe UI", 10, "bold")).grid(row=1, column=0, columnspan=6, sticky="w", padx=8)
-        self.gr_last = tk.StringVar(value="")
-        ttk.Label(box, textvariable=self.gr_last, foreground="#666").grid(row=1, column=6, columnspan=8, sticky="w", padx=8)
-        ttk.Label(box, text="Blockieren = zwei tiefe Brummtöne, Wheelspin = drei schnelle hohe Töne, TC/ABS lang = ein langer Ton. "
-                            "Normales kurzes ABS-/TC-Regeln piept bewusst nicht. Die ersten Sekunden auf der Geraden lernt das Tool "
-                            "den Radumfang. Wo genau es passiert, steht nach der Runde in „Balance je Kurve“.",
-                  foreground="#666", wraplength=1050, justify="left").grid(row=2, column=0, columnspan=14, sticky="w", padx=8)
 
     def grip_settings(self) -> dict:
         out = {k: bool(v.get()) for k, v in self.gr_vars.items()}
@@ -408,50 +564,6 @@ class LiveTab(ModeTab):
             except ValueError:
                 pass
         return out
-
-    def _fill_setup(self, plan):
-        if plan is not None:
-            return super()._fill_setup(plan)
-        box = self.setup_box
-        for w in box.winfo_children():
-            w.destroy()
-        self.change_vars = []
-        inner = ttk.Frame(box)
-        inner.pack(fill="both", expand=True, padx=10, pady=8)
-        ttk.Label(inner, text=self.NO_SETUP, wraplength=950, justify="left").pack(anchor="w")
-        row = ttk.Frame(inner)
-        row.pack(anchor="w", pady=(8, 0))
-        ttk.Button(row, text="📂 Setup-Datei wählen …", command=self.app.pick_setup).pack(side="left")
-        newest = newest_setup(self.app.live_meta)
-        if newest is not None:
-            when = time.strftime("%d.%m. %H:%M", time.localtime(newest.stat().st_mtime))
-            ttk.Button(row, text=f"Neuestes Setup verwenden: {newest.name} ({when})",
-                       command=lambda: self.app.use_setup(str(newest))).pack(side="left", padx=8)
-
-    def show_intro(self):
-        t = self.txt
-        t.configure(state="normal")
-        t.delete("1.0", "end")
-        t.insert("end", "Live-Auswertung – ohne MoTeC-File\n", "h")
-        t.insert("end", "Lass dieses Fenster offen, während du in ACC fährst (unten „Live-Mitschnitt“ an). Ab der 2. abgeschlossenen "
-                        "Runde erscheinen hier nach jeder Runde Reifendrücke, Temperaturen, Unter-/Übersteuern je Kurve und die "
-                        "Setup-Vorschläge – schon während der Session.\n\n")
-        t.insert("end", "Neue Strecke, noch kein Setup?\n", "b")
-        t.insert("end", "1. In ACC das Preset „Aggressive“ laden und 3–5 saubere Runden am Stück fahren.\n"
-                        "2. Hier die Empfehlungen ansehen (die 1. Runde nach der Box zählt beim Druck nicht – Reifen noch kalt).\n"
-                        "3. Das Preset in ACC im Setup-Menü unter eigenem Namen speichern und oben als „Gefahrenes Setup“ wählen – "
-                        "dann unten das angepasste Setup speichern, in ACC laden und weiterfahren.\n\n")
-        t.insert("end", "Verkehr von hinten: ", "b")
-        t.insert("end", "Kommt ein schnelleres Auto auf 3 s heran (oben einstellbar), gibt es Ton und Sprachansage. "
-                        "Die erste Runde lernt das Tool die Strecke.\n\n")
-        t.insert("end", "Blockieren / Wheelspin / TC lang: ", "b")
-        t.insert("end", "eigener Ton, nur bei echten Ausreißern – normales kurzes ABS-/TC-Regeln piept nicht. Nach der Runde "
-                        "steht je Kurve, wo ABS und TC wie stark arbeiten.\n\n")
-        t.insert("end", "Live misst ACC zusätzlich den Schräglauf jedes Rads – damit ist Unter-/Übersteuern genauer als aus dem "
-                        "MoTeC-File. Die Daten der laufenden Session bleiben nur im Speicher; bei einer neuen Session beginnt die "
-                        "Live-Auswertung von vorn.\n", "dim")
-        t.configure(state="disabled")
-        self._fill_setup(None)
 
 
 WORST_COLORS = ("#d50000", "#ff6d00", "#ffb300")   # 1./2./3. größter Zeitverlust (Karte, Text)
@@ -506,8 +618,8 @@ class CompareTab(ttk.Frame):
         for c, h, w in zip(cols, heads, widths):
             self.tree.heading(c, text=h)
             self.tree.column(c, width=w, anchor="w" if c == "why" else "center", stretch=c == "why")
-        self.tree.tag_configure("lost", foreground="#c62828")
-        self.tree.tag_configure("won", foreground="#2e7d32")
+        self.tree.tag_configure("lost", foreground=theme.BAD)
+        self.tree.tag_configure("won", foreground=theme.GOOD)
         sb = ttk.Scrollbar(tf, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=sb.set)
         self.tree.pack(side="left", fill="both", expand=True)
@@ -685,11 +797,11 @@ class CompareTab(ttk.Frame):
             if key == "delta":
                 ax.fill_between(tr.m, 0, tr.delta, where=tr.delta >= 0, color="#c62828", alpha=0.35, lw=0)
                 ax.fill_between(tr.m, 0, tr.delta, where=tr.delta < 0, color="#2e7d32", alpha=0.35, lw=0)
-                ax.plot(tr.m, tr.delta, color="#333", lw=1)
-                ax.axhline(0, color="#999", lw=0.6)
+                ax.plot(tr.m, tr.delta, color=theme.TEXT, lw=1)
+                ax.axhline(0, color=theme.MUTED, lw=0.6)
             else:
-                ax.plot(tr.m, tr[f"{key}_r"], color="#1c5fd1", lw=1, label="Referenz")
-                ax.plot(tr.m, tr[f"{key}_o"], color="#e65100", lw=1, label="Du")
+                ax.plot(tr.m, tr[f"{key}_r"], color=theme.BLUE, lw=1, label="Referenz")
+                ax.plot(tr.m, tr[f"{key}_o"], color=theme.ORANGE, lw=1, label="Du")
             ax.set_ylabel(lab, fontsize=8)
             ax.tick_params(labelsize=7)
             ax.grid(alpha=0.25)
@@ -697,8 +809,8 @@ class CompareTab(ttk.Frame):
         for sct in c["sections"]:
             x = sct["apex"] * c["length"]
             for ax in axs:
-                ax.axvline(x, color="#bbb", lw=0.5, ls=":")
-            axs[0].text(x, 1.0, f"K{sct['no']}", transform=axs[0].get_xaxis_transform(), fontsize=7, ha="center", va="bottom")
+                ax.axvline(x, color=theme.GRID, lw=0.5, ls=":")
+            axs[0].text(x, 1.0, f"K{sct['no']}", transform=axs[0].get_xaxis_transform(), fontsize=7, ha="center", va="bottom", color=theme.DIM)
         for k, sct in enumerate(c["worst"]):     # Top-3-Verluste auch in den Diagrammen hinterlegen
             for ax in axs:
                 ax.axvspan(sct["x0"] * c["length"], sct["x1"] * c["length"], color=WORST_COLORS[k], alpha=0.08, lw=0)
@@ -709,6 +821,7 @@ class CompareTab(ttk.Frame):
         if has_map:
             self.map_ax = fig.add_subplot(gs[:, 1])
             self._draw_map(self.map_ax)
+        theme.style_axes(fig, axs + ([self.map_ax] if self.map_ax is not None else []))
         fig.subplots_adjust(left=0.07, right=0.99, top=0.95, bottom=0.08, hspace=0.12)
         if not getattr(self, "_map_click", None):
             self._map_click = self.canvas.mpl_connect("button_press_event", self._on_map_click)
@@ -756,9 +869,14 @@ class CompareTab(ttk.Frame):
         sct = next((x for x in self.result["sections"] if sel and str(x["no"]) == sel[0]), None)
         if sct:
             why = ", ".join(sct["why"]) or "kein einzelner deutlicher Unterschied"
-            self.big_ax.set_title(f"K{sct['no']}: {sct['dt']:+.2f} s – {why}", fontsize=12, color="#1c5fd1", wrap=True)
+            self.big_ax.set_title(f"K{sct['no']}: {sct['dt']:+.2f} s – {why}", fontsize=12, color=theme.BLUE, wrap=True)
         else:
             self.big_ax.set_title(f"Rundenzeit {self.result['total']:+.3f} s gegenüber der Referenz", fontsize=12)
+        theme.style_axes(f, [self.big_ax])
+        if not sct:
+            self.big_ax.title.set_color(theme.TEXT)
+        else:
+            self.big_ax.title.set_color(theme.BLUE)
         f.subplots_adjust(left=0.02, right=0.98, top=0.93, bottom=0.05)
         self.big_canvas.draw_idle()
 
@@ -776,7 +894,7 @@ class CompareTab(ttk.Frame):
         sel = self.tree.selection()
         for sct in c["sections"]:
             if sel and str(sct["no"]) == sel[0]:
-                ax.plot(*seg(sct["x0"], sct["x1"]), color="#1c5fd1", lw=11 * scale, alpha=0.35, solid_capstyle="round", zorder=3)
+                ax.plot(*seg(sct["x0"], sct["x1"]), color=theme.BLUE, lw=11 * scale, alpha=0.35, solid_capstyle="round", zorder=3)
         for k, sct in enumerate(c["worst"]):
             ax.plot(*seg(sct["x0"], sct["x1"]), color=WORST_COLORS[k], lw=6 * scale, solid_capstyle="round", zorder=5 - k)
         span = max(np.ptp(x), np.ptp(y), 1.0)
@@ -794,7 +912,7 @@ class CompareTab(ttk.Frame):
                             bbox=dict(boxstyle="round,pad=0.25", fc=WORST_COLORS[k], ec="none"),
                             arrowprops=dict(arrowstyle="-", color=WORST_COLORS[k], lw=1))
             else:
-                ax.text(tx, ty, f"K{sct['no']}", fontsize=7 * scale, color="#616161", ha="center", va="center", zorder=6)
+                ax.text(tx, ty, f"K{sct['no']}", fontsize=7 * scale, color=theme.DIM, ha="center", va="center", zorder=6)
         # Start/Ziel und Fahrtrichtung
         ax.plot(x[0], y[0], marker="s", color="black", ms=6 * scale, zorder=11)
         j = max(2, n // 60)
@@ -808,7 +926,7 @@ class CompareTab(ttk.Frame):
         for sp in ax.spines.values():
             sp.set_visible(False)
         ax.text(0.5, 0.0, "Rot / Orange / Gelb = 1. / 2. / 3. größter Zeitverlust · Klick = Kurve zeigen", transform=ax.transAxes,
-                fontsize=7 * min(scale, 1.4), color="#616161", ha="center", va="top")
+                fontsize=7 * min(scale, 1.4), color=theme.DIM, ha="center", va="top")
 
     def _on_map_click(self, e):
         """Klick auf die Karte: nächstgelegene Kurve wählen (Tabelle + Zoom der Diagramme)."""
@@ -851,7 +969,7 @@ class RaceCalcTab(ttk.Frame):
 
         ttk.Label(self, text="⛽ Spritrechner Rennen", font=("Segoe UI", 13, "bold")).grid(row=0, column=0, columnspan=4, sticky="w")
         ttk.Label(self, text="Rechts Wagen + Strecke wählen (Sprit-Datenbank) und Renndauer eintragen. Rundenzeit und Verbrauch "
-                             "lassen sich überschreiben.", foreground="#666").grid(row=1, column=0, columnspan=4, sticky="w", pady=(0, 10))
+                             "lassen sich überschreiben.", foreground=theme.DIM).grid(row=1, column=0, columnspan=4, sticky="w", pady=(0, 10))
         big = ("Segoe UI", 12)
         rows = (("minutes", "Renndauer [min]"), ("lap", "Ø Rundenzeit [m:ss.s]"), ("per_lap", "Verbrauch [l/Runde]"))
         for i, (k, lab) in enumerate(rows, 2):
@@ -859,7 +977,7 @@ class RaceCalcTab(ttk.Frame):
             e = ttk.Entry(self, textvariable=self.v[k], width=10, font=big, justify="right")
             e.grid(row=i, column=1, sticky="w", padx=8)
             e.bind("<KeyRelease>", lambda ev, k=k: self._edited(k))
-            ttk.Label(self, textvariable=self.src[k], foreground="#666").grid(row=i, column=2, columnspan=2, sticky="w")
+            ttk.Label(self, textvariable=self.src[k], foreground=theme.DIM).grid(row=i, column=2, columnspan=2, sticky="w")
         ttk.Checkbutton(self, text="Formationsrunde (+1 Runde)", variable=self.formation, command=self.calc).grid(
             row=5, column=0, columnspan=2, sticky="w", pady=4)
         rf = ttk.Frame(self)
@@ -873,7 +991,7 @@ class RaceCalcTab(ttk.Frame):
 
         self.result = tk.StringVar()
         self.detail = tk.StringVar()
-        ttk.Label(self, textvariable=self.result, font=("Segoe UI", 22, "bold"), foreground="#1c5fd1").grid(
+        ttk.Label(self, textvariable=self.result, font=("Segoe UI", 22, "bold"), foreground=theme.BLUE).grid(
             row=8, column=0, columnspan=4, sticky="w")
         ttk.Label(self, textvariable=self.detail, font=("Segoe UI", 10), justify="left").grid(row=9, column=0, columnspan=4, sticky="nw")
         self.columnconfigure(3, weight=1)
@@ -898,7 +1016,7 @@ class RaceCalcTab(ttk.Frame):
         self.cb_car.bind("<<ComboboxSelected>>", lambda e: self._db_car_chosen())
         self.cb_track.bind("<<ComboboxSelected>>", lambda e: self._db_use())
         self.db_info = tk.StringVar()
-        ttk.Label(f, textvariable=self.db_info, foreground="#1c5fd1", font=("Segoe UI", 10, "bold"), justify="left").grid(
+        ttk.Label(f, textvariable=self.db_info, foreground=theme.BLUE, font=("Segoe UI", 10, "bold"), justify="left").grid(
             row=2, column=0, columnspan=3, sticky="w", pady=(6, 4))
         cols, heads, widths = ("date", "src", "laps", "per", "lap"), ("Datum", "Session", "Runden", "l/Runde", "Ø Runde"), \
             (120, 140, 60, 65, 75)
@@ -912,10 +1030,10 @@ class RaceCalcTab(ttk.Frame):
         bf = ttk.Frame(f)
         bf.grid(row=4, column=0, columnspan=3, sticky="w", pady=(4, 0))
         ttk.Button(bf, text="Messung löschen", command=self._db_delete).pack(side="left")
-        ttk.Label(f, text="Wird während der Fahrt gemessen, solange unten „Live-Mitschnitt“ an ist: ab 2 sauberen Runden "
+        ttk.Label(f, text="Wird während der Fahrt gemessen, solange der Live-Mitschnitt an ist (⚙ Einstellungen): ab 2 sauberen Runden "
                           "(ohne Box/Nachtanken) steht die Session hier und wird jede Runde aktualisiert. Nur echte "
                           "Messwerte; Werte = Median aller Messungen.",
-                  foreground="#666", wraplength=470, justify="left").grid(row=5, column=0, columnspan=3, sticky="w", pady=(6, 0))
+                  foreground=theme.DIM, wraplength=470, justify="left").grid(row=5, column=0, columnspan=3, sticky="w", pady=(6, 0))
         self.refresh_db()
 
     def refresh_db(self, car: str | None = None, track: str | None = None):
@@ -1146,56 +1264,157 @@ def newest_setup(meta: dict | None) -> Path | None:
 def car_canvas(master, p: dict) -> tk.Canvas:
     """Draufsicht Auto wie im Report: Rad eingefärbt nach nötiger Druckänderung (rot runter, blau rauf, grün passt)."""
     W, H = 470, 300
-    cv = tk.Canvas(master, width=W, height=H, background="white", highlightthickness=0)
+    cv = tk.Canvas(master, width=W, height=H, background=theme.CARD, highlightthickness=0)
     cx = W / 2
-    cv.create_text(cx, 10, text="▲ VORNE", fill="#666", font=("Segoe UI", 8))
+    cv.create_text(cx, 10, text="▲ VORNE", fill=theme.DIM, font=("Segoe UI", 8))
     cv.create_polygon(cx - 58, 48, cx - 60, 30, cx - 34, 20, cx + 34, 20, cx + 60, 30, cx + 58, 48, cx + 64, 240,
                       cx + 62, 268, cx + 34, 272, cx - 34, 272, cx - 62, 268, cx - 64, 240,
-                      smooth=True, fill="#e9ecef", outline="#6c757d", width=2)
-    cv.create_polygon(cx - 36, 100, cx, 90, cx + 36, 100, cx + 31, 158, cx, 166, cx - 31, 158, fill="#adb5bd", smooth=True)
-    cv.create_rectangle(cx - 54, 258, cx + 54, 268, fill="#6c757d", outline="")
+                      smooth=True, fill=theme.CAR_BODY, outline=theme.CAR_LINE, width=2)
+    cv.create_polygon(cx - 36, 100, cx, 90, cx + 36, 100, cx + 31, 158, cx, 166, cx - 31, 158, fill=theme.CAR_GLASS, smooth=True)
+    cv.create_rectangle(cx - 54, 258, cx + 54, 268, fill=theme.CAR_LINE, outline="")
     pos = {"fl": (cx - 76, 56), "fr": (cx + 76, 56), "rl": (cx - 80, 200), "rr": (cx + 80, 200)}
     names = dict(zip(WHEELS, K.WHEEL_DE))
     for w, (x, y) in pos.items():
         fill, tc, txt = report.wheel_style(p["clicks"][w])
-        cv.create_rectangle(x - 12, y - 25, x + 12, y + 25, fill=fill, outline="#333", width=2)
+        cv.create_rectangle(x - 12, y - 25, x + 12, y + 25, fill=fill, outline=theme.TEXT, width=2)
         right = x > cx
         tx, anc = (x + 22, "w") if right else (x - 22, "e")
-        cv.create_text(tx, y - 14, text=names[w], anchor=anc, font=("Segoe UI", 10, "bold"), fill="#222")
+        cv.create_text(tx, y - 14, text=names[w], anchor=anc, font=("Segoe UI", 10, "bold"), fill=theme.TEXT)
         cv.create_text(tx, y + 3, text=txt, anchor=anc, font=("Segoe UI", 11, "bold"), fill=tc)
         cv.create_text(tx, y + 20, text=f"Ø {p['avg'][w]:.2f} psi (Δ {p['diff'][w]:+.2f})", anchor=anc,
-                       font=("Segoe UI", 8), fill="#555")
+                       font=("Segoe UI", 8), fill=theme.DIM)
     cv.create_text(cx, H - 10, text="rot = zu hoch → runter · blau = zu niedrig → rauf · grün = passt",
-                   fill="#777", font=("Segoe UI", 8))
+                   fill=theme.DIM, font=("Segoe UI", 8))
     return cv
 
 
+_SCROLL_AREAS: list = []     # (Canvas, innerer Rahmen) aller rollbaren Bereiche – ein gemeinsamer Mausrad-Handler
+
+
+def _wheel(e):
+    for cv, inner in list(_SCROLL_AREAS):
+        try:
+            w = cv.winfo_containing(e.x_root, e.y_root)
+            if w is not None and str(w).startswith(str(cv)) and inner.winfo_reqheight() > cv.winfo_height() + 1:
+                cv.yview_scroll(int(-e.delta / 120) or (-1 if e.delta > 0 else 1), "units")
+                return
+        except tk.TclError:
+            pass
+
+
+def scroll_area(master) -> ttk.Frame:
+    """Senkrecht rollbarer Bereich in `master` (Rollbalken nur, wenn der Inhalt nicht passt; Mausrad über dem Bereich).
+    Rückgabe: der innere Rahmen, in den der Inhalt kommt."""
+    outer = ttk.Frame(master)
+    outer.pack(fill="both", expand=True)
+    cv = tk.Canvas(outer, highlightthickness=0, borderwidth=0, height=60, bg=theme.BG)
+    sb = ttk.Scrollbar(outer, orient="vertical", command=cv.yview)
+    inner = ttk.Frame(cv)
+    win = cv.create_window(0, 0, window=inner, anchor="nw")
+    cv.configure(yscrollcommand=sb.set)
+    cv.pack(side="left", fill="both", expand=True)
+
+    def sync(_=None):
+        cv.configure(scrollregion=(0, 0, inner.winfo_reqwidth(), inner.winfo_reqheight()))
+        need = inner.winfo_reqheight() > cv.winfo_height() + 1
+        if need and not sb.winfo_ismapped():
+            sb.pack(side="right", fill="y", before=cv)
+        elif not need and sb.winfo_ismapped():
+            sb.pack_forget()
+            cv.yview_moveto(0)
+
+    inner.bind("<Configure>", sync)
+    cv.bind("<Configure>", lambda e: (cv.itemconfigure(win, width=e.width), sync()))
+    cv.bind_all("<MouseWheel>", _wheel)        # ersetzt nur sich selbst (sonst nutzt niemand bind_all fürs Mausrad)
+    entry = (cv, inner)
+    _SCROLL_AREAS.append(entry)
+    cv.bind("<Destroy>", lambda e: entry in _SCROLL_AREAS and e.widget is cv and _SCROLL_AREAS.remove(entry))
+    return inner
+
+
+class ScrolledText(tk.Text):
+    """Wie tkinter.scrolledtext.ScrolledText, aber mit ttk-Rollbalken (der Windows-Rollbalken lässt sich nicht
+    einfärben und bliebe im Dunkelmodus hell). Pack/Grid/Place gehen an den umgebenden Rahmen."""
+
+    def __init__(self, master=None, **kw):
+        self.frame = ttk.Frame(master)
+        self.vbar = ttk.Scrollbar(self.frame, orient="vertical")
+        self.vbar.pack(side="right", fill="y")
+        kw["yscrollcommand"] = self.vbar.set
+        tk.Text.__init__(self, self.frame, **kw)
+        self.pack(side="left", fill="both", expand=True)
+        self.vbar["command"] = self.yview
+        own = vars(tk.Text).keys()
+        for m in (vars(tk.Pack).keys() | vars(tk.Grid).keys() | vars(tk.Place).keys()) - own:
+            if m[0] != "_" and m not in ("config", "configure"):
+                setattr(self, m, getattr(self.frame, m))
+
+    def __str__(self):
+        return str(self.frame)
+
+
 def _text(master) -> ScrolledText:
-    t = ScrolledText(master, wrap="word", font=("Segoe UI", 10), padx=8, pady=6, height=12)
+    t = ScrolledText(master, wrap="word", font=("Segoe UI", 10), padx=8, pady=6, height=6, relief="flat",
+                     borderwidth=0, highlightthickness=1, highlightbackground=theme.LINE, highlightcolor=theme.LINE,
+                     **theme.text_colors())
     t.tag_configure("h", font=("Segoe UI", 12, "bold"), spacing1=8, spacing3=4)
     t.tag_configure("b", font=("Segoe UI", 10, "bold"))
-    t.tag_configure("dim", foreground="#666")
-    t.tag_configure("warn", foreground="#b00")
+    t.tag_configure("dim", foreground=theme.DIM)
+    t.tag_configure("warn", foreground=theme.BAD)
     t.tag_configure("mono", font=("Consolas", 10))
     t.tag_configure("monob", font=("Consolas", 10, "bold"))
-    t.tag_configure("us", foreground="#1c5fd1", font=("Consolas", 10, "bold"))
-    t.tag_configure("os", foreground="#c62828", font=("Consolas", 10, "bold"))
-    t.tag_configure("grip", foreground="#e65100", font=("Consolas", 10, "bold"))
+    t.tag_configure("us", foreground=theme.BLUE, font=("Consolas", 10, "bold"))
+    t.tag_configure("os", foreground=theme.BAD, font=("Consolas", 10, "bold"))
+    t.tag_configure("grip", foreground=theme.ORANGE, font=("Consolas", 10, "bold"))
     t.configure(state="disabled")
     return t
+
+
+class DashWindow(tk.Toplevel):
+    """Renn-Anzeige in einem eigenen Fenster. Größe/Position werden gemerkt; F11 oder Doppelklick = Vollbild."""
+
+    def __init__(self, app: "App"):
+        super().__init__(app)
+        self.app = app
+        self.title("ACC – Renn-Anzeige")
+        try:
+            self.iconbitmap(default=str(Path(__file__).resolve().parent / "assets" / "icon.ico"))
+        except tk.TclError:
+            pass
+        self.configure(bg=gui_dash.BG)
+        geo = gui_settings().get("dash_geo")
+        self.geometry(geo if isinstance(geo, str) else "1280x760")
+        self.dash = gui_dash.DashTab(self, fullscreen=self.toggle_full)
+        self.dash.pack(fill="both", expand=True)
+        self.bind("<F11>", lambda e: self.toggle_full())
+        self.bind("<Escape>", lambda e: self.toggle_full(False))
+        self.protocol("WM_DELETE_WINDOW", self.close)
+        if gui_settings().get("dash_full"):
+            self.after(200, lambda: self.toggle_full(True))
+
+    def toggle_full(self, on: bool | None = None):
+        on = (not self.attributes("-fullscreen")) if on is None else on
+        self.attributes("-fullscreen", on)
+        save_gui_settings(dash_full=bool(on))
+
+    def close(self):
+        if not self.attributes("-fullscreen"):
+            save_gui_settings(dash_geo=self.geometry())
+        self.app.dash_win = None
+        self.destroy()
 
 
 class App(tk.Tk):
     def __init__(self, ld: str | None = None, setup: str | None = None):
         super().__init__()
+        theme.apply(self, gui_settings().get("theme", "light"))
         self.title("ACC Setup-Analyzer")
         ico = Path(__file__).resolve().parent / "assets" / "icon.ico"
         try:
             self.iconbitmap(default=str(ico))      # Fenster- und Taskleisten-Icon (Rennstrecke)
         except tk.TclError:
             pass
-        self.geometry("1150x880")
-        self.minsize(900, 650)
+        self._fit_screen()
         self.q: queue.Queue = queue.Queue()
         self.df = self.meta = self.evals = self.setup = None
         self.excluded: set[int] = set()        # gestrichene Runden (Spalte lap) der geladenen Aufnahme
@@ -1206,8 +1425,8 @@ class App(tk.Tk):
         self.cond_vars: dict[str, dict[str, tk.StringVar]] = {}
         self.cond_user: dict[str, set] = {}      # vom Benutzer geänderte Felder (überschreiben live/abgeleitet)
         self._filling = False
-        self.live_var = tk.BooleanVar(value=True)
         self.live_status = tk.StringVar(value="")
+        self.dash_win: "DashWindow | None" = None
         self.logger: livelog.LiveLogger | None = None
         self.live_q: queue.Queue = queue.Queue()
         self.live_busy = False
@@ -1234,36 +1453,97 @@ class App(tk.Tk):
         if ld:
             self.after(200, self.load)
 
+    def _tab_changed(self, _=None):
+        try:
+            save_gui_settings(tab=self.nb.tabs().index(self.nb.select()))
+        except (ValueError, tk.TclError):
+            pass
+
+    def _fit_screen(self):
+        """Fenster passt immer auf den Bildschirm (1920×1080 auch mit 125/150 % Skalierung): sonst ragt der untere Teil
+        mit den Speichern-Knöpfen über den Rand."""
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        w, h = min(1250, sw - 40), min(1000, sh - 90)        # Platz für Taskleiste und Titelzeile
+        self.minsize(min(900, w), min(560, h))
+        self.geometry(f"{w}x{h}+{max(0, (sw - w) // 2)}+{max(0, (sh - h - 60) // 2)}")
+        if sh < 900:                                          # kleine/skalierte Bildschirme: gleich maximiert
+            try:
+                self.state("zoomed")
+            except tk.TclError:
+                pass
+
     # ------------------------------------------------------------------ Layout
     def _build(self):
-        pad = dict(padx=6, pady=4)
-        top = ttk.LabelFrame(self, text="Dateien")
+        pad = dict(padx=8, pady=4)
+        # Kopfleiste: Name + Live-Status (immer sichtbar)
+        head = ttk.Frame(self, style="Head.TFrame", padding=(14, 8))
+        head.pack(fill="x")
+        ttk.Label(head, text="🏁  ACC Setup-Analyzer", style="HeadTitle.TLabel").pack(side="left")
+        ttk.Label(head, text="Setup · Reifen · Sprit · Live", style="HeadSub.TLabel").pack(side="left", padx=12, pady=(4, 0))
+        self.live_pill = theme.pill(head, textvariable=self.live_status)
+        self.live_pill.pack(side="right")
+
+        bot = ttk.Frame(self, style="Status.TFrame", padding=(10, 3))   # vor dem Notebook packen: bleibt immer sichtbar
+        bot.pack(side="bottom", fill="x")
+        ttk.Label(bot, textvariable=self.status, style="Status.TLabel").pack(side="left")
+
+        self.live_var = tk.BooleanVar(value=True)
+        self.tele_var = tk.BooleanVar(value=bool(telemetry99.load_settings()["enabled"]))
+        self.nb = ttk.Notebook(self)
+        self.nb.pack(fill="both", expand=True, padx=8, pady=(6, 6))
+        self.dash_tab = gui_dash.DashTab(self.nb, popout=self.open_dash_window)
+        self.nb.add(self.dash_tab, text="🏁 Renn-Anzeige")
+        self.live_tab = LiveTab(self.nb, self)
+        self.nb.add(self.live_tab, text="🔴 Live-Setup")
+        self.race_tab = RaceCalcTab(self.nb, self)
+        self.nb.add(self.race_tab, text="⛽ Rennrechner")
+        self.motec_tab = ttk.Frame(self.nb)
+        self.nb.add(self.motec_tab, text="📂 MoTeC-Auswertung")
+        self.compare_tab = CompareTab(self.nb, self)
+        self.nb.add(self.compare_tab, text="⚖ Vergleich")
+        self.settings_tab = SettingsTab(self.nb, self)
+        self.nb.add(self.settings_tab, text="⚙ Einstellungen")
+        self._build_motec(self.motec_tab, pad)
+        self.live_tab.show_intro()
+        tabs = self.nb.tabs()
+        last = gui_settings().get("tab")
+        if isinstance(last, int) and 0 <= last < len(tabs):
+            self.nb.select(tabs[last])
+        self.nb.bind("<<NotebookTabChanged>>", self._tab_changed)
+
+    def _build_motec(self, m, pad):
+        """Reiter „MoTeC-Auswertung“: Aufnahme laden, Sessions wählen, Bedingungen – darunter die Ergebnisse."""
+        top = ttk.LabelFrame(m, text="Aufnahme")
         top.pack(fill="x", **pad)
         ttk.Label(top, text="MoTeC-Aufnahme (.ld):").grid(row=0, column=0, sticky="w", **pad)
         ttk.Entry(top, textvariable=self.ld_var).grid(row=0, column=1, sticky="ew", **pad)
-        ttk.Button(top, text="Durchsuchen …", command=self.pick_ld).grid(row=0, column=2, **pad)
+        f = ttk.Frame(top)
+        f.grid(row=0, column=2, sticky="w", **pad)
+        ttk.Button(f, text="Durchsuchen …", command=self.pick_ld).pack(side="left")
+        self.btn_load = ttk.Button(f, text="Laden", style="Accent.TButton", command=self.load)
+        self.btn_load.pack(side="left", padx=(6, 0))
         ttk.Label(top, text="Gefahrenes Setup (.json, optional):").grid(row=1, column=0, sticky="w", **pad)
         ttk.Entry(top, textvariable=self.setup_var).grid(row=1, column=1, sticky="ew", **pad)
         f = ttk.Frame(top)
-        f.grid(row=1, column=2, **pad)
+        f.grid(row=1, column=2, sticky="w", **pad)
         ttk.Button(f, text="Durchsuchen …", command=self.pick_setup).pack(side="left")
-        ttk.Button(f, text="✕", width=3, command=self.clear_setup).pack(side="left", padx=(4, 0))
-        row = ttk.Frame(top)
-        row.grid(row=2, column=0, columnspan=3, sticky="w", **pad)
-        self.btn_load = ttk.Button(row, text="Laden", command=self.load)
-        self.btn_load.pack(side="left")
+        ttk.Button(f, text="✕", width=3, command=self.clear_setup).pack(side="left", padx=(6, 0))
+        self.btn_report = ttk.Button(f, text="🌐 Report im Browser", command=self.open_report, state="disabled")
+        self.btn_report.pack(side="left", padx=(6, 0))
+        self.head_btn = ttk.Button(top, command=self.toggle_motec_head)
+        self.head_btn.grid(row=0, column=3, rowspan=2, sticky="ns", padx=(4, 6), pady=4)
         top.columnconfigure(1, weight=1)
 
-        self.sess_frame = ttk.LabelFrame(self, text="Sessions/Stints in der Aufnahme – Rennen / Quali / nicht auswerten "
-                                                    "(einzelne Runden oder Stints streichen: Reiter „Runden“)")
+        self.sess_frame = ttk.LabelFrame(m, text="Sessions/Stints – Rennen / Quali / nicht auswerten "
+                                                 "(einzelne Runden oder Stints streichen: Unterreiter „Runden“)")
         self.sess_frame.pack(fill="x", **pad)
-        ttk.Label(self.sess_frame, text="– noch keine Aufnahme geladen –").pack(anchor="w", **pad)
+        ttk.Label(self.sess_frame, text="– noch keine Aufnahme geladen –", style="Dim.TLabel").pack(anchor="w", **pad)
 
-        cf = ttk.LabelFrame(self, text="Bedingungen (für Sprit und Dateiname) – nur live aus ACC, sonst leer; selbst eintragbar")
+        cf = ttk.LabelFrame(m, text="Bedingungen (für Sprit und Dateiname) – nur live aus ACC, sonst leer; selbst eintragbar")
         cf.pack(fill="x", **pad)
         fields = (("air", "Luft °C", 5), ("road", "Asphalt °C", 5), ("minutes", "Dauer min", 5), ("quick", "schnelle Runden", 4))
         for mi, (mode, title) in enumerate((("race", "Rennen"), ("quali", "Quali"))):
-            ttk.Label(cf, text=title + ":", font=("Segoe UI", 9, "bold")).grid(row=mi, column=0, sticky="w", padx=6, pady=1)
+            ttk.Label(cf, text=title + ":", style="Bold.TLabel").grid(row=mi, column=0, sticky="w", padx=6, pady=1)
             self.cond_vars[mode] = {}
             col = 1
             for key, lab, w in fields:
@@ -1273,32 +1553,33 @@ class App(tk.Tk):
                 v.trace_add("write", lambda *_, m=mode, k=key: self._cond_edited(m, k))
                 self.cond_vars[mode][key] = v
                 ttk.Label(cf, text=lab).grid(row=mi, column=col, sticky="e", padx=(10, 2))
-                ttk.Entry(cf, textvariable=v, width=w).grid(row=mi, column=col + 1, sticky="w")
+                ttk.Entry(cf, textvariable=v, width=w).grid(row=mi, column=col + 1, sticky="w", pady=1)
                 col += 2
             src = tk.StringVar()
             self.cond_vars[mode]["_src"] = src
-            ttk.Label(cf, textvariable=src, foreground="#666").grid(row=mi, column=9, sticky="w", padx=10)
+            ttk.Label(cf, textvariable=src, style="Dim.TLabel").grid(row=mi, column=9, sticky="w", padx=10)
         ttk.Button(cf, text="Übernehmen", command=self.run_analysis).grid(row=0, column=10, rowspan=2, padx=10)
         cf.columnconfigure(9, weight=1)
+        self._motec_head = (self.sess_frame, cf)
 
-        self.nb = ttk.Notebook(self)
-        self.nb.pack(fill="both", expand=True, **pad)
-        self.overview = _text(self.nb)
-        self.nb.add(self.overview, text="Übersicht")
+        self.mnb = ttk.Notebook(m, style="Sub.TNotebook")
+        self.mnb.pack(fill="both", expand=True, padx=8, pady=(4, 6))
+        self.overview = _text(self.mnb)
+        self.mnb.add(self.overview, text="Übersicht")
 
-        lt = ttk.Frame(self.nb)
+        lt = ttk.Frame(self.mnb)
         lbar = ttk.Frame(lt)
-        lbar.pack(side="top", fill="x", pady=(2, 4))
+        lbar.pack(side="top", fill="x", pady=(6, 4), padx=4)
         ttk.Button(lbar, text="✂ Runden streichen", command=lambda: self.set_excluded(True)).pack(side="left")
         ttk.Button(lbar, text="↺ wieder auswerten", command=lambda: self.set_excluded(False)).pack(side="left", padx=4)
         ttk.Button(lbar, text="✂ ganzen Stint streichen", command=self.exclude_stint).pack(side="left", padx=4)
         ttk.Button(lbar, text="alle wieder auswerten", command=self.clear_excluded).pack(side="left", padx=4)
         self.excl_info = tk.StringVar(value="")
-        ttk.Label(lbar, textvariable=self.excl_info, foreground="#666").pack(side="left", padx=10)
+        ttk.Label(lbar, textvariable=self.excl_info, style="Dim.TLabel").pack(side="left", padx=10)
         ttk.Label(lt, text="Runden markieren (Strg/Shift für mehrere, Doppelklick schaltet um) → gestrichene Runden zählen in keiner "
                            "Berechnung (Druck-Ø, Temperaturen, Balance, Bestzeit). Stint = Runden ab Start/Outlap/Boxenstopp. "
                            "Ganze Session weglassen: oben bei der Session „nicht auswerten“ wählen.",
-                  foreground="#666", wraplength=1050, justify="left").pack(side="bottom", anchor="w", pady=(2, 0))
+                  style="Dim.TLabel", wraplength=1050, justify="left").pack(side="bottom", anchor="w", pady=(2, 4), padx=4)
         cols = ("sess", "num", "kind", "time", "delta", "valid", "fl", "fr", "rl", "rr", "temp")
         heads = ("Session", "Rd.", "Typ", "Zeit", "Δ Beste", "gültig", "Druck VL", "VR", "HL", "HR", "Reifentemp.")
         widths = (150, 45, 85, 85, 80, 85, 70, 55, 55, 55, 85)
@@ -1306,35 +1587,44 @@ class App(tk.Tk):
         for c, h, w in zip(cols, heads, widths):
             self.tree.heading(c, text=h)
             self.tree.column(c, width=w, anchor="center" if c not in ("sess", "kind") else "w")
-        self.tree.tag_configure("best", background="#d8f5d0")
-        self.tree.tag_configure("invalid", foreground="#999")
-        self.tree.tag_configure("unused", foreground="#b0b0b0")
-        self.tree.tag_configure("excl", foreground="#c62828", font=("Segoe UI", 9, "overstrike"))
+        self.tree.tag_configure("best", background=theme.BEST)
+        self.tree.tag_configure("invalid", foreground=theme.MUTED)
+        self.tree.tag_configure("unused", foreground=theme.MUTED)
+        self.tree.tag_configure("excl", foreground=theme.BAD, font=("Segoe UI", 9, "overstrike"))
         self.tree.bind("<Double-1>", self._toggle_lap)
         sb = ttk.Scrollbar(lt, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=sb.set)
         self.tree.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
         self.laps_tab = lt
-        self.nb.add(lt, text="Runden")
-        self.live_tab = LiveTab(self.nb, self)
-        self.nb.add(self.live_tab, text="🔴 Live")
-        self.compare_tab = CompareTab(self.nb, self)
-        self.nb.add(self.compare_tab, text="⚖ Vergleich")
-        self.race_tab = RaceCalcTab(self.nb, self)
-        self.nb.add(self.race_tab, text="⛽ Rennrechner")
-        self.live_tab.show_intro()
+        self.mnb.add(lt, text="Runden")
+        self.toggle_motec_head(bool(gui_settings().get("motec_head", True)), save=False)
 
-        bot = ttk.Frame(self)
-        bot.pack(fill="x", **pad)
-        self.btn_report = ttk.Button(bot, text="Ausführlichen Report im Browser öffnen", command=self.open_report, state="disabled")
-        self.btn_report.pack(side="right")
-        ttk.Checkbutton(bot, text="Live-Mitschnitt", variable=self.live_var, command=self.toggle_live).pack(side="right", padx=8)
-        self.tele_var = tk.BooleanVar(value=bool(telemetry99.load_settings()["enabled"]))
-        ttk.Checkbutton(bot, text="Telemetrie 99 in allen Setups (beim Start)", variable=self.tele_var,
-                        command=self.toggle_telemetry).pack(side="right", padx=8)
-        ttk.Label(bot, textvariable=self.live_status, foreground="#0a6").pack(side="right", padx=8)
-        ttk.Label(bot, textvariable=self.status).pack(side="left")
+    def toggle_motec_head(self, show: bool | None = None, save: bool = True):
+        """Sessions + Bedingungen ein-/ausklappen: mehr Platz für die Ergebnisse (z. B. bei 1920×1080)."""
+        if show is None:
+            show = not self._motec_head[0].winfo_manager()
+        for f in self._motec_head:
+            if show and not f.winfo_manager():
+                f.pack(fill="x", padx=8, pady=4, before=self.mnb)
+            elif not show:
+                f.pack_forget()
+        self.head_btn.configure(text="▴ Sessions &\nBedingungen\nausblenden" if show else "▾ Sessions &\nBedingungen\neinblenden")
+        if save:
+            save_gui_settings(motec_head=show)
+
+    def show_laps(self):
+        self.nb.select(self.motec_tab)
+        self.mnb.select(self.laps_tab)
+
+    def open_dash_window(self):
+        """Renn-Anzeige als eigenes Fenster (z. B. für einen zweiten Bildschirm). Entsteht NUR durch einen Klick hier –
+        nie automatisch während der Fahrt (ein neues Fenster könnte ACC sonst den Fokus nehmen)."""
+        if self.dash_win is not None and self.dash_win.winfo_exists():
+            self.dash_win.deiconify()
+            self.dash_win.lift()
+            return
+        self.dash_win = DashWindow(self)
 
     # ------------------------------------------------------------------ Live-Mitschnitt
     def toggle_live(self):
@@ -1345,7 +1635,7 @@ class App(tk.Tk):
         elif not self.live_var.get() and self.logger is not None:
             self.logger.stop()
             self.logger = None
-            self.live_status.set("")
+            self.live_status.set("Live-Mitschnitt aus")
             livetraffic.SPEAKER.stop()
 
     def _speaker_follow(self):
@@ -1357,6 +1647,11 @@ class App(tk.Tk):
             livetraffic.SPEAKER.stop()
 
     def _close(self):
+        if self.dash_win is not None:
+            try:
+                self.dash_win.close()
+            except tk.TclError:
+                pass
         if self.logger is not None:
             self.logger.stop()
         livetraffic.SPEAKER.stop()
@@ -1472,6 +1767,14 @@ class App(tk.Tk):
         except queue.Empty:
             pass
         self._poll_live()
+        if self.nb.select() == str(self.dash_tab):          # Renn-Anzeige nur rechnen, wenn sie zu sehen ist
+            self.dash_tab.refresh(self.logger)
+        if self.dash_win is not None:
+            try:
+                self.dash_win.dash.refresh(self.logger)
+            except tk.TclError:
+                self.dash_win = None
+        self._pill()
         r, self._tele_result = getattr(self, "_tele_result", None), None
         if r is not None:
             cur = self.status.get()
@@ -1544,11 +1847,11 @@ class App(tk.Tk):
             for c, x in enumerate(vals, 1):
                 ttk.Label(self.sess_frame, text=x).grid(row=r, column=c, sticky="w", padx=6)
             ev = self.sess_excl[s["id"]] = tk.StringVar()
-            ttk.Label(self.sess_frame, textvariable=ev, foreground="#c62828").grid(row=r, column=len(vals) + 1, sticky="w", padx=6)
+            ttk.Label(self.sess_frame, textvariable=ev, foreground=theme.BAD).grid(row=r, column=len(vals) + 1, sticky="w", padx=6)
         btns = ttk.Frame(self.sess_frame)
         btns.grid(row=1, column=len(hdr), rowspan=max(1, len(ss)), padx=16, sticky="n")
         ttk.Button(btns, text="Neu auswerten", command=self.run_analysis).pack(fill="x")
-        ttk.Button(btns, text="✂ einzelne Runden streichen …", command=lambda: self.nb.select(self.laps_tab)).pack(fill="x", pady=(4, 0))
+        ttk.Button(btns, text="✂ einzelne Runden streichen …", command=self.show_laps).pack(fill="x", pady=(4, 0))
         self._show_excl_counts()
         if not ss:
             ttk.Label(self.sess_frame, text="(keine Sessions erkannt)").grid(row=1, column=1, sticky="w")
@@ -1599,12 +1902,12 @@ class App(tk.Tk):
         self.btn_report.state(["!disabled"])
         # Reiter je Auswertung neu aufbauen (zwischen Übersicht und Runden)
         for t in self.mode_tabs.values():
-            self.nb.forget(t)
+            self.mnb.forget(t)
             t.destroy()
         self.mode_tabs = {}
         for i, (mode, e) in enumerate(self.evals.items(), 1):
-            tab = ModeTab(self.nb, self, mode)
-            self.nb.insert(i, tab, text=TAB_TITLE.get(mode, mode))
+            tab = ModeTab(self.mnb, self, mode)
+            self.mnb.insert(i, tab, text=TAB_TITLE.get(mode, mode))
             tab.fill(e["res"], e["plan"], e.get("cond"))
             self.mode_tabs[mode] = tab
         self._fill_cond()
@@ -1778,14 +2081,14 @@ class App(tk.Tk):
         tr = lg.traffic
         now = time.time()
         live = lg.state.startswith("●")
-        tab.tr_now.set(tr.status_text() if live else "")
+        tab.tr_now.set(tr.status_text() if live else "–  (erscheint während der Fahrt)")
         flash = tr.flashing(now) and int(now * 4) % 2 == 0
-        tab.tr_label.configure(background="#ffcdd2" if flash else tab._tr_bg,
-                               foreground="#c62828" if tr.flashing(now) else "#333")
+        tab.tr_label.configure(background=theme.FLASH if flash else theme.BG,
+                               foreground=theme.BAD if tr.flashing(now) else theme.TEXT)
         tab.tr_last.set(("Zuletzt: " + " · ".join(tr.events[-3:])) if tr.events else "")
         gm = lg.grip
         tab.gr_counts.set((gm.counts_text() if gm.calibrated else "lerne den Radumfang (ein Stück geradeaus fahren) …")
-                          if live else "")
+                          if live else "–  (erscheint während der Fahrt)")
         tab.gr_last.set(("Zuletzt: " + " · ".join(gm.events[-3:])) if gm.events else "")
         fu = lg.fuel                     # Sprit-Datenbank: nach jeder gemessenen Runde Liste im Rennrechner auffrischen
         if fu.error:
@@ -1798,6 +2101,9 @@ class App(tk.Tk):
             self._fuel_seen = (id(lg), fu.saved)
             if fu.last:
                 self.race_tab.refresh_db(*fu.last)
+        fo = lg.focus.status_text()
+        tab.set_focus_text(("⚠ ACC hatte den Fokus verloren: " + fo + "  (Liste: Dokumente\\ACC-Analyse\\fokus_log.txt)")
+                        if fo else (f"Fokus-Wächter: Fehler ({lg.focus.error})" if lg.focus.error else ""))
         rec = lg.recorder
         if self.live_tab.auto_var.get() and not self.live_busy and rec.laps_done >= 2 and (rec.key, rec.laps_done) != self.live_seen:
             self.run_live()
@@ -1808,7 +2114,7 @@ class App(tk.Tk):
             return
         if self.logger is None:
             if manual:
-                messagebox.showinfo("Live-Mitschnitt aus", "Unten „Live-Mitschnitt“ einschalten und in ACC fahren.")
+                messagebox.showinfo("Live-Mitschnitt aus", "Im Reiter „⚙ Einstellungen“ den Live-Mitschnitt einschalten und in ACC fahren.")
             return
         rec = self.logger.recorder
         self.live_seen = (rec.key, rec.laps_done)
@@ -1857,27 +2163,65 @@ class App(tk.Tk):
         tab.info.set(txt + (f"\n⚠ {warn}" if warn else ""))
 
     def apply_balance_settings(self):
-        s = dict(livebalance.load_settings(), **self.live_tab.balance_settings())
+        s = dict(livebalance.load_settings(), **self.settings_tab.balance_settings())
         livebalance.save_settings(s)
         if self.logger is not None:
             self.logger.monitor.s.update(s)
 
     def apply_traffic_settings(self):
-        s = dict(livetraffic.load_settings(), **self.live_tab.traffic_settings())
+        s = dict(livetraffic.load_settings(), **self.settings_tab.traffic_settings())
         livetraffic.save_settings(s)
         if self.logger is not None:
             self.logger.traffic.s.update(s)
         self._speaker_follow()
 
+    def _pill(self):
+        txt = self.live_status.get()
+        bg = theme.GOOD if txt.startswith("●") else ("#8a6d00" if "Fehler" in txt else
+                                                     "#7a2e2e" if self.logger is None else "#3a4656")
+        if self.live_pill.cget("bg") != bg:
+            self.live_pill.configure(bg=bg)
+
+    def set_theme(self, mode: str):
+        """Hell/Dunkel sofort umschalten (ohne Neustart) und merken."""
+        old = theme.mode
+        if mode == old:
+            return
+        theme.apply(self, mode)
+        theme.retint(self, old, theme.mode, skip=(gui_dash.DashTab,))
+        save_gui_settings(theme=theme.mode)
+        self.settings_tab.theme_var.set(theme.mode)
+        if self.compare_tab.result:                 # Diagramme neu zeichnen (Matplotlib färbt nicht selbst um)
+            try:
+                self.compare_tab._plot()
+            except Exception:
+                pass
+
+    def open_focus_log(self):
+        f = livefocus.log_path()
+        if not f.exists():
+            messagebox.showinfo("Fokus-Protokoll", "Noch kein Eintrag – ACC hat bisher nie während der Fahrt den Fokus verloren.")
+            return
+        try:
+            os.startfile(str(f))
+        except (AttributeError, OSError):
+            webbrowser.open(f.as_uri())
+
+    def apply_focus_settings(self):
+        s = dict(livefocus.load_settings(), enabled=bool(self.settings_tab.fo_on.get()))
+        livefocus.save_settings(s)
+        if self.logger is not None:
+            self.logger.focus.s.update(s)
+
     def test_traffic(self):
         tr = self.logger.traffic if self.logger is not None else livetraffic.TrafficMonitor(livetraffic.load_settings())
-        tr.s.update(self.live_tab.traffic_settings())
+        tr.s.update(self.settings_tab.traffic_settings())
         if tr.s.get("voice"):
             livetraffic.SPEAKER.start()        # Knopf im Fenster gedrückt -> Starten ist hier unkritisch
         tr.notify()
 
     def apply_grip_settings(self):
-        s = dict(livegrip.load_settings(), **self.live_tab.grip_settings())
+        s = dict(livegrip.load_settings(), **self.settings_tab.grip_settings())
         livegrip.save_settings(s)
         if self.logger is not None:
             self.logger.grip.s.update(s)

@@ -64,29 +64,47 @@
 Stell im Setup unter **Electronics → Telemetry Laps** die Anzahl Runden ein, z. B. 99. ACC legt die Aufnahmen dann unter
 `Dokumente\Assetto Corsa Competizione\MoTeC` ab (`.ld` + `.ldx`).
 
-## So benutzt du es
+## Aufbau des Fensters
 
-1. **Aufnahme wählen:** Die neueste `.ld` aus dem MoTeC-Ordner ist schon vorausgewählt. Klick auf **Laden**.
+Die Reiter sind nach dem Ablauf geordnet:
+
+| Reiter | Wann | Inhalt |
+|---|---|---|
+| 🏁 **Renn-Anzeige** | während der Fahrt | große, farbige Live-Werte; auf Knopfdruck als eigenes Fenster (z. B. zweiter Bildschirm) |
+| 🔴 **Live-Setup** | in der Box | Live-Auswertung der laufenden Session, Setup speichern, Zähler „Während der Fahrt“ |
+| ⛽ **Rennrechner** | vor dem Rennen | Sprit fürs Rennen, Sprit-Datenbank |
+| 📂 **MoTeC-Auswertung** | nach der Fahrt | Aufnahme laden, Sessions, Bedingungen; Unterreiter Übersicht / Rennen / Quali / Runden |
+| ⚖ **Vergleich** | nach der Fahrt | deine Runde gegen eine Referenzrunde |
+| ⚙ **Einstellungen** | selten | Live-Mitschnitt, Fokus-Wächter, Telemetrie 99, alle Töne und Ansagen mit Testknöpfen |
+
+Oben rechts zeigt ein farbiges Feld den Live-Status (grün = ACC wird gelesen). Das Programm merkt sich den zuletzt
+benutzten Reiter.
+
+**Dunkelmodus:** Unter **⚙ Einstellungen → Darstellung** zwischen *☀ Hell* und *🌙 Dunkel* wählen. Die Umstellung gilt
+sofort für alle Reiter (auch Diagramme und Tabellen) und wird gemerkt. Die Renn-Anzeige ist immer dunkel.
+
+## MoTeC-Auswertung: so benutzt du es
+
+1. **Aufnahme wählen:** Im Reiter **📂 MoTeC-Auswertung** ist die neueste `.ld` aus dem MoTeC-Ordner schon vorausgewählt. Klick auf **Laden**.
 2. **Gefahrenes Setup wählen** (optional, aber empfohlen): die `.json` aus `Dokumente\Assetto Corsa Competizione\Setups\<Auto>\<Strecke>`.
 3. **Sessions prüfen:** Jede erkannte Session hat ein Auswahlfeld *Rennen / Quali / nicht auswerten*. Bei Bedarf ändern, dann **Neu auswerten**.
 4. **Bedingungen prüfen:** Luft, Asphalt und Dauer je Rennen und Quali sowie die Anzahl schneller Quali-Runden.
    Mit Live-Mitschnitt sind die Felder ausgefüllt, sonst leer. Du kannst sie selbst eintragen, dann **Übernehmen**.
-5. **Reiter 🏁 Rennen / ⏱ Quali:** Hier stehen die Auto-Grafik, die Empfehlungen und die Setup-Änderungen. Jede Änderung lässt sich abwählen.
+5. **Unterreiter 🏁 Rennen / ⏱ Quali:** Hier stehen die Auto-Grafik, die Empfehlungen und die Setup-Änderungen. Jede Änderung lässt sich abwählen.
    Danach je Variante **… speichern**. Vorgeschlagen wird der Ordner deines Setups, so taucht die Datei in ACC direkt in der Setup-Liste auf.
-6. **Weitere Reiter:** **Übersicht** vergleicht Rennen und Quali. **Runden** listet jede Runde mit Typ, Zeit, Druck und Temperatur.
-   *Ausführlichen Report im Browser öffnen* zeigt den HTML-Report, er liegt in `Dokumente\ACC-Analyse`.
-   - **Runden streichen:** Im Reiter **Runden** eine oder mehrere Runden markieren (Strg/Shift + Klick) und **✂ Runden streichen** klicken,
+6. **Weitere Unterreiter:** **Übersicht** vergleicht Rennen und Quali. **Runden** listet jede Runde mit Typ, Zeit, Druck und Temperatur.
+   *🌐 Report im Browser* zeigt den HTML-Report, er liegt in `Dokumente\ACC-Analyse`.
+   - **Runden streichen:** Im Unterreiter **Runden** eine oder mehrere Runden markieren (Strg/Shift + Klick) und **✂ Runden streichen** klicken,
      oder doppelklicken. Gestrichene Runden zählen weder beim Druck-Ø noch bei Temperaturen, Balance oder Bestzeit.
      Ein gestrichener Stint wird dabei nicht geteilt, die Runde danach zählt also weiter mit.
      **✂ ganzen Stint streichen** nimmt alle Runden von der letzten Start-, Out- oder Boxenrunde bis vor die nächste.
      Das Tool merkt sich die Auswahl je Aufnahme in `Dokumente\ACC-Analyse\gestrichene_runden.json`.
-   - **Sprit am Session-Ende** steht in den Reitern 🏁 Rennen / ⏱ Quali und im Report. Der MoTeC-Export hat keinen Sprit-Kanal.
+   - **Sprit am Session-Ende** steht in den Unterreitern 🏁 Rennen / ⏱ Quali und im Report. Der MoTeC-Export hat keinen Sprit-Kanal.
      Es werden nur gemessene Werte gezeigt: Start- und Restmenge gibt es nur, wenn der Analyzer beim Fahren offen war.
      Ohne Messung steht dort „keine Messung“ – geschätzt oder aus dem Setup übernommen wird nichts.
      Dazu eine Vergleichszeile: wie viele Liter für genau diese Runden + 1 Runde Reserve gereicht hätten (weniger/mehr tanken).
-7. **Reiter 🔴 Live:** die Auswertung der Session, die du gerade fährst (siehe unten). Dafür braucht es keine Aufnahme.
-8. **Reiter ⚖ Vergleich:** deine Runde gegen eine Referenzrunde (siehe unten).
-9. **Reiter ⛽ Rennrechner:** Renndauer in Minuten eintragen, das Tool rechnet die Liter Sprit aus (siehe unten).
+7. **Mehr Platz:** *Sessions & Bedingungen ausblenden* (rechts im Kasten *Aufnahme*) klappt die beiden Kästen ein,
+   dann haben die Ergebnisse die ganze Höhe.
 
 **Drag & Drop:** Du kannst eine `.ld` (und optional die Setup-`.json`) auf `ACC-Analyzer.exe` ziehen. Das Fenster öffnet sich dann mit diesen Dateien.
 
@@ -106,25 +124,26 @@ Unten rechts steht dann z. B. *● Live: Quali, noch 12 min · Luft 19 °C · As
 ## Live-Auswertung: Setup erarbeiten, bevor das MoTeC-File da ist
 
 Solange der Live-Mitschnitt läuft, puffert das Fenster die aktuelle Session mit ca. 25 Werten pro Sekunde. Ab der 2. abgeschlossenen
-Runde wertet der Reiter **🔴 Live** nach jeder Runde automatisch aus: Druck pro Rad, Temperaturen, Unter-/Übersteuern je Kurve und Setup-Vorschläge.
+Runde wertet der Reiter **🔴 Live-Setup** nach jeder Runde automatisch aus: Druck pro Rad, Temperaturen, Unter-/Übersteuern je Kurve und Setup-Vorschläge.
 
 **Neue Strecke, noch kein Setup:**
 
 1. In ACC das Preset **Aggressive** laden und 3–5 saubere Runden am Stück fahren.
-2. Im Reiter **🔴 Live** die Empfehlungen ansehen. Die 1. Runde nach der Box zählt beim Druck nicht, weil die Reifen da noch kalt sind.
-3. Das Preset in ACC im Setup-Menü unter eigenem Namen speichern. Im Reiter **🔴 Live** dann *Neuestes Setup verwenden* klicken
+2. Im Reiter **🔴 Live-Setup** die Empfehlungen ansehen. Die 1. Runde nach der Box zählt beim Druck nicht, weil die Reifen da noch kalt sind.
+3. Das Preset in ACC im Setup-Menü unter eigenem Namen speichern. Im Reiter **🔴 Live-Setup** dann *Neuestes Setup verwenden* klicken
    (nimmt die zuletzt gespeicherte Datei im Ordner von Auto und Strecke) oder *Setup-Datei wählen*.
    Dann das angepasste Setup speichern (Name wie gewohnt `Luft_Asphalt_Liter`), in ACC laden und weiterfahren.
 
 - **Töne beim Fahren:** Während du fährst, piept es bei Unter- oder Übersteuern. Ein tiefer Ton bedeutet Untersteuern, ein hoher Übersteuern.
   Je stärker das Auto unter- oder übersteuert, desto schneller folgen die Töne, ähnlich wie bei einer Einparkhilfe.
-  Oben im Live-Reiter stehen Zähler wie bei ACC Race Engineer: langsam/schnell (Grenze 100 km/h) × Bremsen/Rollen/Gas.
-  Dort lassen sich auch die Schwellen in Grad Schräglauf (vorne − hinten) einstellen, die Töne testen und abschalten.
+  Im Reiter **🔴 Live-Setup** stehen im Kasten *Während der Fahrt* Zähler wie bei ACC Race Engineer:
+  langsam/schnell (Grenze 100 km/h) × Bremsen/Rollen/Gas. Die Schwellen in Grad Schräglauf (vorne − hinten) stellst du
+  im Reiter **⚙ Einstellungen** ein; dort lassen sich die Töne auch testen und abschalten.
   Die Einstellungen werden in `Dokumente\ACC-Analyse\einstellungen.json` gespeichert.
 - **Verkehr von hinten:** Kommt ein schnelleres Auto auf 3 Sekunden heran, piept es dreimal steigend und eine Stimme sagt
-  „Achtung, schnelleres Auto hinter dir“. Der Abstand, Ton und Sprachansage sind oben im Live-Reiter einstellbar.
+  „Achtung, schnelleres Auto hinter dir“. Der Abstand, Ton und Sprachansage sind im Reiter **⚙ Einstellungen** einstellbar.
   Gemeldet wird erst, wenn das Auto vorher weiter weg war und aufholt.
-  Im **Rennen** bleibt es in den ersten Runden still (Standard 3, einstellbar unter *Rennstart: erste … Runden keine
+  Im **Rennen** bleibt es in den ersten Runden still (Standard 3, einstellbar unter *Im Rennen die ersten … Runden keine
   Meldung*, 0 = immer melden). Im Startgetümmel überholen sich alle ständig. Wer am Ende dieser Runden schon dicht
   hinter dir ist, wird erst gemeldet, wenn er einmal zurückgefallen ist und wieder herankommt.
   Training und Quali sind davon nicht betroffen.
@@ -138,9 +157,37 @@ Runde wertet der Reiter **🔴 Live** nach jeder Runde automatisch aus: Druck pr
     - *TC länger als … s* (ein langer Ton, Standard 1 s): die Traktionskontrolle regelt ohne Pause. *ABS länger als … s* ist
       standardmäßig aus, weil das ABS bei GT3 in vielen Bremszonen lange regelt.
     - Den Radumfang lernt das Tool in den ersten Sekunden auf einer Geraden. Alles ist einzeln abschaltbar und testbar.
+- **Fokus-Wächter** (Reiter **⚙ Einstellungen**, standardmäßig an): Nimmt ein anderes Fenster ACC während der Fahrt den Fokus,
+  holt das Tool ACC sofort wieder nach vorne (nach etwa einer halben Sekunde). Es greift nur ein, wenn du schneller als
+  20 km/h fährst und nicht in der Boxengasse bist. In der Box, im Pausenmenü oder bei stehendem Auto kannst du also frei in
+  andere Programme wechseln. Welches Programm den Fokus genommen hat, steht im Reiter **🔴 Live-Setup** und in
+  `Dokumente\ACC-Analyse\fokus_log.txt`. So lässt sich der Verursacher finden.
+- **Platz auf kleineren Bildschirmen:** Das Fenster passt sich dem Bildschirm an. Die Knöpfe zum Speichern des Setups
+  stehen immer sichtbar unten, nur die Liste der Änderungen darüber rollt.
 - Ausgewertet wird als *Rennen* (Stint-Logik) oder in einer Quali-Session als *Quali*. Oben im Reiter lässt sich das umstellen.
 - Live liefert ACC zusätzlich den **Schräglaufwinkel jedes Rads**. Damit ist die Unter-/Übersteuern-Erkennung genauer als aus dem MoTeC-File.
 - Die Daten bleiben nur im Speicher. Eine neue Session (oder ein Neustart) beginnt von vorn. Der Report landet als `Live_<Strecke>_<Auto>_<Zeit>_report.html` in `Dokumente\ACC-Analyse`.
+
+## Renn-Anzeige: groß und farbig während der Fahrt
+
+Der Reiter **🏁 Renn-Anzeige** zeigt die wichtigsten Live-Werte groß an. Hier gibt es nichts zu bedienen, und die Schrift wächst mit dem Fenster.
+
+**Eigenes Fenster (zweiter Bildschirm):** Rechts oben auf **🗗 Eigenes Fenster** klicken, das Fenster auf den zweiten
+Bildschirm ziehen und groß machen; **F11** schaltet Vollbild ein und aus. Position, Größe und Vollbild merkt sich das
+Programm. Das Fenster geht **nur** auf deinen Klick auf, nie von selbst während der Fahrt – ein neu aufgehendes Fenster
+könnte ACC sonst den Fokus nehmen. Also vor dem Fahren öffnen.
+
+- **Oben:** Position, Runde, aktuelle, letzte und beste Rundenzeit, Restzeit.
+- **Reifen je Rad:** Die Kachelfarbe zeigt die Kerntemperatur, darunter stehen Druck und Bremse als farbige Felder.
+  Blau heißt zu kalt bzw. zu niedrig, Hellblau knapp darunter, Grün im Zielfenster, Orange knapp darüber, Rot deutlich darüber.
+  Zielfenster (Trockenreifen, wie in der Auswertung): Druck heiß 26,0–27,0 psi, Kern 75–95 °C, Bremse 350–750 °C.
+  Bei der Bremse zählt die Spitze der letzten 20 Sekunden, weil sie auf jeder Geraden abkühlt.
+  *Ø Rd* ist der Durchschnitt der letzten vollen Runde (nur in Fahrt, ohne Boxengasse).
+  Mit Regenreifen bleibt alles grau: Für sie gibt es keine verlässlichen Zielwerte.
+- **Sprit:** Liter im Tank, Verbrauch je Runde und Reichweite. Im Rennen siehst du außerdem, ob der Sprit bis ins Ziel reicht.
+  Das Ziel ist die erste Überfahrt der Linie nach Ablauf der Zeit.
+  Alles kommt aus dem **gemessenen** Verbrauch dieser Session (ab der 2. sauberen Runde). Vorher steht hier nichts.
+- **Rechts:** Abstand zum Auto hinter dir (blinkt rot bei der Meldung), Unter-/Übersteuern, TC und ABS leuchten, wenn sie regeln.
 
 ## Rennrechner (Sprit)
 
@@ -154,9 +201,9 @@ Im Reiter **⛽ Rennrechner** die Renndauer in Minuten eintragen. Das Tool rechn
   und auf ganze Liter aufgerundet.
 - **Sprit-Datenbank (rechts):** *Wagen* und *Strecke* wählen, das Tool übernimmt Verbrauch und Ø Rundenzeit aus deinen
   bisherigen Fahrten (Median aller Messungen). Dann nur noch die Renndauer eintragen.
-  - Gemessen wird **während der Fahrt**, solange unten *Live-Mitschnitt* an ist. Eine Auswertung ist dafür nicht nötig.
+  - Gemessen wird **während der Fahrt**, solange der *Live-Mitschnitt* an ist (⚙ Einstellungen). Eine Auswertung ist dafür nicht nötig.
     Das Tool liest den Sprit beim Überfahren der Ziellinie. Ab 2 sauberen Runden steht die Session in der Datenbank
-    und wird nach jeder weiteren Runde aktualisiert (eine Messung je Session). Unten in der Statuszeile steht
+    und wird nach jeder weiteren Runde aktualisiert (eine Messung je Session). Oben rechts im Live-Status steht
     *Sprit: n Runden gemessen*.
   - Runden mit Box/Boxengasse, Nachtanken oder Pause zählen nicht. Die erste Runde bis zur Ziellinie zählt auch nicht.
     Es gibt nur echte Messwerte, keine Schätzungen.
@@ -310,6 +357,9 @@ python tools/make_icon.py         # Programm-Icon neu zeichnen
     - `livebalance.py`: Unter-/Übersteuern in Echtzeit mit Warnton.
     - `livetraffic.py`: Verkehr von hinten: Zeitabstand aus den Koordinaten, Meldung beim Herankommen.
     - `livegrip.py`: Ton bei blockierenden / durchdrehenden Rädern und TC/ABS im Dauereinsatz.
+    - `livedash.py` / `gui_dash.py`: Renn-Anzeige (Werte und Farbstufen / großer Reiter und eigenes Fenster).
+    - `theme.py`: Farbschema und Schriften für alle Reiter.
+    - `livefocus.py`: Fokus-Wächter: holt ACC nach vorne, wenn ihm während der Fahrt der Fokus genommen wird, und protokolliert den Verursacher.
     - `fueldb.py`: Sprit-Datenbank: Verbrauch und Rundenzeit je Wagen + Strecke, live Runde für Runde gemessen (`LiveFuel`).
     - `telemetry99.py`: Telemetrie-Runden in allen ACC-Setups auf 99 setzen.
     - `config.py`: gemeinsame Einstellungsdatei (`einstellungen.json`).

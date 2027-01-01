@@ -57,6 +57,10 @@ class LiveLogger(threading.Thread):
         self._grip_car = None
         from .fueldb import LiveFuel
         self.fuel = LiveFuel()
+        from .livedash import DashState
+        self.dash = DashState()
+        from .livefocus import FocusGuard, load_settings as focus_settings
+        self.focus = FocusGuard(focus_settings())
         self.state = "Live-Mitschnitt: warte auf ACC …"
         self.count = 0
         self._stop = threading.Event()
@@ -109,6 +113,14 @@ class LiveLogger(threading.Thread):
                         self.fuel.update(p, g, now, car, track)     # Sprit-Datenbank, Runde für Runde
                     except Exception as e:
                         self.fuel.error = str(e)
+                    try:
+                        self.dash.update(p, g, now, wstr(g.tyreCompound))  # Renn-Anzeige
+                    except Exception as e:
+                        self.dash.error = str(e)
+                    try:
+                        self.focus.update(p, g, now)                # ACC zurückholen, falls ihm der Fokus genommen wurde
+                    except Exception as e:
+                        self.focus.error = str(e)
                     if now - written_at >= self.interval:
                         written_at = now
                         rec = dict(ts=round(now, 1), session=int(g.session), left=round(g.sessionTimeLeft / 1000.0, 1),
